@@ -1224,7 +1224,7 @@ def _iter_manifest_frames(layer: dict[str, Any]):
 def _manifest_referenced_files(manifest: dict[str, Any]) -> set[str]:
     referenced: set[str] = set()
     layers = manifest.get("layers", {})
-    for key in ("gfs", "ecmwfTemp", "radar"):
+    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "radar"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in _iter_manifest_frames(layer):
@@ -1246,7 +1246,7 @@ def apply_asset_base(manifest: dict[str, Any], asset_base: str) -> dict[str, Any
 
     published = copy.deepcopy(manifest)
     layers = published.get("layers", {})
-    for key in ("gfs", "ecmwfTemp", "radar"):
+    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "radar"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in _iter_manifest_frames(layer):
