@@ -19,22 +19,39 @@ existing `manifest.json` and skips layers whose version is unchanged.
 
 ## How the Android app consumes it
 
-1. In the app: **设置 → 数据 → 自定义气象源接口**, then set **自定义气象源加速地址** to the feed root.
+1. In the app: **设置 → 数据 → 统一气象源镜像地址** (any data source can use it beside
+   QWeather observations), and set it to the feed root.
 
-   **GitHub Raw (first choice while the repository is small):**
+   **GitHub Pages + jsDelivr Gcore (current prototype default):**
    ```
-   https://raw.githubusercontent.com/Pathsis/SynopticWallaper-feed/feed-data
+   https://pathsis.github.io/SynopticWallaper-feed
    ```
-   **jsDelivr CDN:**
-   ```
-   https://cdn.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data
-   ```
-   (jsDelivr caches branch URLs, so a freshly published `manifest.json` can lag behind a few
-   minutes; the app's `If-None-Match` handling still picks changes up once jsDelivr refreshes.)
+   The manifest is served by GitHub Pages (cache 10 minutes, rebuilt on every publish). Asset
+   URLs inside the manifest are absolute and point at `gcore.jsdelivr.net` (published by the
+   workflows via `FEED_ASSET_BASE_URL`), because Pages is slow for multi-hundred-KB files and
+   because jsDelivr branch URLs cache mutable files for 12 hours while `cdn.jsdelivr.net` /
+   `fastly.jsdelivr.net` currently redirect PNG requests to `raw.githubusercontent.com` (blocked
+   in mainland China). Do **not** point the app at `cdn.jsdelivr.net/...@feed-data` for the
+   manifest: its 12-hour branch cache plus throttled purge lets a stale manifest reference
+   deleted radar/model cycles.
+
+   **Alternative (works in the current network but manifest lags 12 h):**
+   `https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data`
+
+   **GitHub Raw:** `https://raw.githubusercontent.com/Pathsis/SynopticWallaper-feed/feed-data`
+   (blocked in mainland China; avoid).
+
+   **Production (recommended before Google Play):** configure the R2/ S3-compatible secrets
+   below with a custom CDN domain; then the manifest has a 60 s cache header, assets are
+   immutable, and no GitHub Pages/jsDelivr indirection is needed. Any S3-compatible domestic
+   object storage (Tencent COS, Aliyun OSS) works with a compatible endpoint.
 
 2. The client fetches `manifest.json` (with `If-None-Match`; 304 means no work), then only the
    layers whose version/frame key changed. The `nextExpectedAt` hints in the manifest tell the
-   client when to next check a layer.
+   client when to next check a layer. Deleted cycles/radar frames stay on disk for a grace
+   window (`retention.json`, recorded by the packer) so clients holding a cached older manifest
+   never get HTTP 404 for assets it still references; a missing frame also makes the client try
+   the next-best frame / fall back to another source instead of failing the whole sync.
 
 3. Any missing layer (or a 404 manifest) falls back to the app's original direct fetching path.
 
