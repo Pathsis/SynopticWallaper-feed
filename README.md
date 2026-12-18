@@ -9,9 +9,9 @@ immutable, versioned assets. No server runs; GitHub-hosted runners publish every
 
 | Layer | Upstream | Cadence | Published as |
 | :--- | :--- | :--- | :--- |
-| `gfs` | NOAA GFS 0.25° + GEFS-Aerosols PM2.5 (AWS Open Data) | 4 cycles/day (00/06/12/18Z) | `gfs/<cycle>/f{000..012}.png` (3-panel RGB PNG) + legacy `gfs_latest.json` |
-| `ecmwfTemp` | ECMWF Open Data 0.1° 2 m temperature | 4 runs/day | `ecmwf/<run>/step_XXX.bin.gz` (ECM1 binary, gzip) |
-| `radar` | RainViewer Doppler radar (East Asia, zoom 4) | ~10 minutes | `radar/<unix-time>.png` (stitched 2048×1536) |
+| `gfs` | NOAA GFS 0.25° + GEFS-Aerosols PM2.5 (AWS Open Data) | 4 cycles/day (00/06/12/18Z) | `gfs/<region>/<cycle>/f{000..012}.png` (3-panel RGB PNG); legacy `gfs_latest.json` mirrors East Asia |
+| `ecmwfTemp` | ECMWF Open Data 0.1° 2 m temperature | 4 runs/day | `ecmwf/<region>/<run>/step_XXX.bin.gz` (ECM1 binary, gzip, bounds in header) |
+| `radar` | RainViewer Doppler radar (East Asia, zoom 4) — prototype slot | ~10 minutes | `radar/<unix-time>.png` (stitched 2048×1536); `layers.radar.regions[]` reserves per-region source slots (`us` → `noaa-mrms`, `global` → `gfs-refc` planned) while legacy clients read top-level `frames`/`bounds` |
 | `typhoons` | CMA typhoon service (`typhoon.nmc.cn`) | 30 min when active, 3 h otherwise | `typhoons/<hash>.json` |
 
 Nothing is re-uploaded when the upstream cycle has not changed: each run first compares with the
@@ -54,6 +54,28 @@ existing `manifest.json` and skips layers whose version is unchanged.
    the next-best frame / fall back to another source instead of failing the whole sync.
 
 3. Any missing layer (or a 404 manifest) falls back to the app's original direct fetching path.
+
+## Region-sharded manifests (schemaVersion 2)
+
+The root `manifest.json` is now a small index of downloadable region shards:
+
+```json
+{
+  "schemaVersion": 2,
+  "defaultRegion": "east-asia",
+  "regions": {
+    "east-asia": { "bounds": {}, "manifest": "regions/east-asia/manifest.json" },
+    "north-america": { "bounds": {}, "manifest": "regions/north-america/manifest.json" }
+  },
+  "layers": { "...": "legacy East Asia mirror for old clients" }
+}
+```
+
+Each `regions/<region>/manifest.json` carries only that region's layers and asset files. The Android
+client picks the shard from the current city coordinates (North America, Europe, Oceania, East Asia),
+downloads only that shard, and clears the previous region's cached layers when the user searches or
+moves to a city in another region. `north-america` is the first non-East-Asia shard (GFS + ECMWF;
+radar slot reserved).
 
 ## Publishing modes
 

@@ -42,11 +42,39 @@ try:
 except ImportError:
     boto3 = None
 
-# Exact East Asia domain shared with DirectNoaaGribFetcher.kt and EcmwfClient.kt
+# Legacy East Asia domain kept as the default region for old clients and direct fetchers.
 LON_MIN = 45.0
 LON_MAX = 152.0
 LAT_MIN = 0.0
 LAT_MAX = 62.0
+
+REGIONS: dict[str, dict[str, Any]] = {
+    "east-asia": {
+        "id": "east-asia",
+        "label": "East Asia",
+        "bounds": {"lonMin": LON_MIN, "lonMax": LON_MAX, "latMin": LAT_MIN, "latMax": LAT_MAX},
+    },
+    "north-america": {
+        "id": "north-america",
+        "label": "North America",
+        # Covers Canada, the contiguous US, Mexico and the Caribbean at the same 0.25° GFS grid.
+        "bounds": {"lonMin": -170.0, "lonMax": -50.0, "latMin": 5.0, "latMax": 75.0},
+    },
+}
+DEFAULT_REGION = "east-asia"
+
+
+def region_bounds(region: str) -> dict[str, float]:
+    return REGIONS[region]["bounds"]
+
+
+def region_bounds_tuple(region: str) -> tuple[float, float, float, float]:
+    b = region_bounds(region)
+    return b["lonMin"], b["lonMax"], b["latMin"], b["latMax"]
+
+
+def region_manifest_rel(region: str) -> str:
+    return f"regions/{region}/manifest.json"
 
 # Exact 3-panel PNG encoding ranges shared with WeatherField.kt
 T_MIN, T_MAX = -50.0, 50.0
@@ -113,6 +141,31 @@ def http_get_bytes(url: str, byte_range: tuple[int, int | None] | None = None, t
     return r.content
 
 
+def load_existing_region_manifest(
+    out_dir: Path,
+    state_url: str | None,
+    region: str,
+    root_manifest: dict[str, Any],
+) -> dict[str, Any]:
+    rel = region_manifest_rel(region)
+    if state_url:
+        url = state_url.rstrip("/") + "/" + rel
+        try:
+            r = SESSION.get(url, timeout=15)
+            if r.status_code == 200:
+                print(f"[state] Loaded remote region manifest from {url}")
+                return r.json()
+        except Exception as exc:
+            print(f"[state] Remote region manifest unavailable ({exc}); checking local")
+    local_file = out_dir / rel
+    if local_file.exists():
+        print(f"[state] Loaded local region manifest from {local_file}")
+        return json.loads(local_file.read_text(encoding="utf-8"))
+    if region == DEFAULT_REGION and isinstance(root_manifest.get("layers"), dict):
+        return {"schemaVersion": 2, "region": region, "layers": copy.deepcopy(root_manifest["layers"])}
+    return {"schemaVersion": 2, "region": region, "layers": {}}
+
+
 def load_existing_manifest(out_dir: Path, state_url: str | None) -> dict[str, Any]:
     if state_url:
         manifest_url = state_url.rstrip("/") + "/manifest.json"
@@ -156,12 +209,20 @@ def decode_grib2_message(raw: bytes) -> tuple[np.ndarray, float, float, float, f
         eccodes.codes_release(gid)
 
 
-def crop_domain(vals: np.ndarray, north_lat: float, lon1: float, di: float, dj: float) -> np.ndarray:
-    """Crops a north-first global lat/lon grid to [LON_MIN..LON_MAX, LAT_MIN..LAT_MAX]."""
-    nx = int(round((LON_MAX - LON_MIN) / di)) + 1
-    ny = int(round((LAT_MAX - LAT_MIN) / dj)) + 1
-    col0 = int(round(((LON_MIN - lon1 + 360.0) % 360.0) / di))
-    row0 = int(round((north_lat - LAT_MAX) / dj))
+def crop_domain(
+    vals: np.ndarray,
+    north_lat: float,
+    lon1: float,
+    di: float,
+    dj: float,
+    bounds: tuple[float, float, float, float] | None = None,
+) -> np.ndarray:
+    """Crops a north-first global lat/lon grid to the region bounds (East Asia by default)."""
+    b_lon_min, b_lon_max, b_lat_min, b_lat_max = bounds or (LON_MIN, LON_MAX, LAT_MIN, LAT_MAX)
+    nx = int(round((b_lon_max - b_lon_min) / di)) + 1
+    ny = int(round((b_lat_max - b_lat_min) / dj)) + 1
+    col0 = int(round(((b_lon_min - lon1 + 360.0) % 360.0) / di))
+    row0 = int(round((north_lat - b_lat_max) / dj))
     if row0 < 0 or col0 < 0 or row0 + ny > vals.shape[0] or col0 + nx > vals.shape[1]:
         raise RuntimeError(f"Grid {vals.shape} does not cover domain (row0={row0}, col0={col0}, ny={ny}, nx={nx})")
     return vals[row0 : row0 + ny, col0 : col0 + nx]
@@ -227,7 +288,7 @@ def probe_latest_gfs_cycle(now: datetime) -> tuple[datetime, str, str] | None:
     return None
 
 
-def fetch_gefs_pm25_slice(target_dt: datetime) -> np.ndarray | None:
+def fetch_gefs_pm25_slice(target_dt: datetime, region: str = DEFAULT_REGION) -> np.ndarray | None:
     chem_hour = 12 if target_dt.hour >= 12 else 0
     chem_base = target_dt.replace(hour=chem_hour, minute=0, second=0, microsecond=0)
     for back_h in (0, 12, 24):
@@ -245,7 +306,7 @@ def fetch_gefs_pm25_slice(target_dt: datetime) -> np.ndarray | None:
             ranges = locate_noaa_idx_fields(idx_text, {"PMTF:surface"}, total_aerosol_only=True)
             raw = http_get_bytes(base_url, byte_range=ranges["PMTF:surface"], timeout=30)
             vals, north_lat, lon1, di, dj, _, _ = decode_grib2_message(raw)
-            return crop_domain(vals, north_lat, lon1, di, dj)
+            return crop_domain(vals, north_lat, lon1, di, dj, region_bounds_tuple(region))
         except Exception as exc:
             print(f"[gfs] GEFS PM2.5 fetch failed for {key}: {exc}")
     return None
@@ -306,10 +367,11 @@ def pack_gfs_layer(
     existing_layer: dict[str, Any] | None,
     out_dir: Path,
     force: bool,
+    region: str = DEFAULT_REGION,
 ) -> tuple[dict[str, Any] | None, list[Path], bool]:
     picked = probe_latest_gfs_cycle(now)
     if picked is None:
-        print("[gfs] No published NOAA GFS cycle found; keeping existing")
+        print(f"[gfs:{region}] No published NOAA GFS cycle found; keeping existing")
         return existing_layer, [], False
 
     cycle_dt, c_date, c_hour = picked
@@ -317,10 +379,10 @@ def pack_gfs_layer(
     next_expected = cycle_dt + timedelta(hours=10, minutes=15)
 
     if not force and existing_layer and existing_layer.get("version") == version:
-        print(f"[gfs] Already up to date at {version}; skipping download")
+        print(f"[gfs:{region}] Already up to date at {version}; skipping download")
         return existing_layer, [], False
 
-    print(f"[gfs] New cycle detected: {version} -> packing fhrs {GFS_FHRS}")
+    print(f"[gfs:{region}] New cycle detected: {version} -> packing fhrs {GFS_FHRS}")
     wanted = {
         "PRMSL:mean sea level",
         "REFC:entire atmosphere",
@@ -332,7 +394,7 @@ def pack_gfs_layer(
 
     written_files: list[Path] = []
     frames_meta: list[dict[str, Any]] = []
-    rel_dir = Path("gfs") / version
+    rel_dir = Path("gfs") / region / version
     (out_dir / rel_dir).mkdir(parents=True, exist_ok=True)
 
     for fhr in GFS_FHRS:
@@ -351,10 +413,10 @@ def pack_gfs_layer(
                 field_key = futs[fut]
                 raw = fut.result()
                 vals, north_lat, lon1, di, dj, _, _ = decode_grib2_message(raw)
-                fields[field_key] = crop_domain(vals, north_lat, lon1, di, dj)
+                fields[field_key] = crop_domain(vals, north_lat, lon1, di, dj, region_bounds_tuple(region))
 
         valid_dt = cycle_dt + timedelta(hours=fhr)
-        pm25 = fetch_gefs_pm25_slice(valid_dt)
+        pm25 = fetch_gefs_pm25_slice(valid_dt, region)
         if pm25 is None or pm25.shape != fields["TMP:2 m above ground"].shape:
             pm25 = np.zeros_like(fields["TMP:2 m above ground"], dtype=np.float32)
 
@@ -367,7 +429,7 @@ def pack_gfs_layer(
             prate_kg=fields["PRATE:surface"],
             pm25_ugm3=pm25,
         )
-        rel_path = f"gfs/{version}/f{fhr:03d}.png"
+        rel_path = f"gfs/{region}/{version}/f{fhr:03d}.png"
         dst = out_dir / rel_path
         dst.write_bytes(png_bytes)
         written_files.append(dst)
@@ -377,7 +439,7 @@ def pack_gfs_layer(
             "file": rel_path,
             "bytes": len(png_bytes),
         })
-        print(f"[gfs] Packed {rel_path} ({len(png_bytes) // 1024} KB)")
+        print(f"[gfs:{region}] Packed {rel_path} ({len(png_bytes) // 1024} KB)")
 
     layer_obj = {
         "schemaVersion": 3,
@@ -387,7 +449,8 @@ def pack_gfs_layer(
         "cycleUtc": iso_utc(cycle_dt),
         "publishedAt": iso_utc(now),
         "nextExpectedAt": iso_utc(next_expected),
-        "bounds": {"lonMin": LON_MIN, "lonMax": LON_MAX, "latMin": LAT_MIN, "latMax": LAT_MAX},
+        "region": region,
+        "bounds": region_bounds(region),
         "ranges": {
             "tempC": [T_MIN, T_MAX],
             "pressureHpa": [P_MIN, P_MAX],
@@ -400,11 +463,12 @@ def pack_gfs_layer(
         "frames": frames_meta,
     }
 
-    # Backward-compatible gfs_latest.json for existing custom feed clients
-    legacy_meta = dict(layer_obj)
-    legacy_path = out_dir / "gfs_latest.json"
-    legacy_path.write_text(json.dumps(legacy_meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    written_files.append(legacy_path)
+    # Backward-compatible gfs_latest.json for existing custom feed clients (East Asia only)
+    if region == DEFAULT_REGION:
+        legacy_meta = dict(layer_obj)
+        legacy_path = out_dir / "gfs_latest.json"
+        legacy_path.write_text(json.dumps(legacy_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        written_files.append(legacy_path)
     return layer_obj, written_files, True
 
 
@@ -471,22 +535,28 @@ def locate_ecmwf_2t(index_text: str) -> tuple[int, int] | None:
     return None
 
 
-def encode_ecm1_gz(temp_c_north_first: np.ndarray, run_dt: datetime, step_h: int) -> bytes:
+def encode_ecm1_gz(
+    temp_c_north_first: np.ndarray,
+    run_dt: datetime,
+    step_h: int,
+    bounds: tuple[float, float, float, float] | None = None,
+) -> bytes:
     """Encodes the exact ECM1 big-endian binary expected by EcmwfTemperature.loadCached(), gzipped."""
     # EcmwfTemperature stores rows south-to-north
     south_first = np.ascontiguousarray(temp_c_north_first[::-1, :], dtype=">f4")
     ny, nx = south_first.shape
     run_ms = int(run_dt.timestamp() * 1000)
+    b_lon_min, b_lon_max, b_lat_min, b_lat_max = bounds or (LON_MIN, LON_MAX, LAT_MIN, LAT_MAX)
     header = struct.pack(
         ">IIII dddd qI",
         ECM1_MAGIC,
         ECM1_VERSION,
         nx,
         ny,
-        LON_MIN,
-        LON_MAX,
-        LAT_MIN,
-        LAT_MAX,
+        b_lon_min,
+        b_lon_max,
+        b_lat_min,
+        b_lat_max,
         run_ms,
         step_h,
     )
@@ -498,6 +568,7 @@ def pack_ecmwf_layer(
     existing_layer: dict[str, Any] | None,
     out_dir: Path,
     force: bool,
+    region: str = DEFAULT_REGION,
 ) -> tuple[dict[str, Any] | None, list[Path], bool]:
     base_hour = (now.hour // 6) * 6
     newest_run = now.replace(hour=base_hour, minute=0, second=0, microsecond=0)
@@ -517,7 +588,7 @@ def pack_ecmwf_layer(
             break
 
     if found_run is None:
-        print("[ecmwf] No published ECMWF 0.1° run found; keeping existing")
+        print(f"[ecmwf:{region}] No published ECMWF 0.1° run found; keeping existing")
         return existing_layer, [], False
 
     version = f"{found_run.strftime('%Y%m%d_%H')}Z"
@@ -525,11 +596,11 @@ def pack_ecmwf_layer(
     existing_steps = [f.get("stepHours") for f in (existing_layer or {}).get("frames", [])]
 
     if not force and existing_layer and existing_layer.get("version") == version and all(s in existing_steps for s in steps_to_pack):
-        print(f"[ecmwf] Already up to date at {version} (steps {steps_to_pack}); skipping download")
+        print(f"[ecmwf:{region}] Already up to date at {version} (steps {steps_to_pack}); skipping download")
         return existing_layer, [], False
 
-    print(f"[ecmwf] New run/steps detected: {version} steps={steps_to_pack}")
-    rel_dir = Path("ecmwf") / version
+    print(f"[ecmwf:{region}] New run/steps detected: {version} steps={steps_to_pack}")
+    rel_dir = Path("ecmwf") / region / version
     (out_dir / rel_dir).mkdir(parents=True, exist_ok=True)
     written_files: list[Path] = []
     frames_meta: list[dict[str, Any]] = []
@@ -546,9 +617,9 @@ def pack_ecmwf_layer(
         if grib_bytes is None:
             continue
         vals_k, north_lat, lon1, di, dj, _, _ = decode_grib2_message(grib_bytes)
-        cropped_c = crop_domain(vals_k, north_lat, lon1, di, dj) - 273.15
-        gz_bytes = encode_ecm1_gz(cropped_c, found_run, step_h)
-        rel_path = f"ecmwf/{version}/step_{step_h:03d}.bin.gz"
+        cropped_c = crop_domain(vals_k, north_lat, lon1, di, dj, region_bounds_tuple(region)) - 273.15
+        gz_bytes = encode_ecm1_gz(cropped_c, found_run, step_h, region_bounds_tuple(region))
+        rel_path = f"ecmwf/{region}/{version}/step_{step_h:03d}.bin.gz"
         dst = out_dir / rel_path
         dst.write_bytes(gz_bytes)
         written_files.append(dst)
@@ -559,10 +630,10 @@ def pack_ecmwf_layer(
             "file": rel_path,
             "bytes": len(gz_bytes),
         })
-        print(f"[ecmwf] Packed {rel_path} ({len(gz_bytes) // 1024} KB)")
+        print(f"[ecmwf:{region}] Packed {rel_path} ({len(gz_bytes) // 1024} KB)")
 
     if not frames_meta:
-        print(f"[ecmwf] Could not pack any step of {version}; keeping existing")
+        print(f"[ecmwf:{region}] Could not pack any step of {version}; keeping existing")
         return existing_layer, [], False
 
     next_expected = found_run + timedelta(hours=14, minutes=30)
@@ -572,7 +643,8 @@ def pack_ecmwf_layer(
         "runUtc": iso_utc(found_run),
         "publishedAt": iso_utc(now),
         "nextExpectedAt": iso_utc(next_expected),
-        "bounds": {"lonMin": LON_MIN, "lonMax": LON_MAX, "latMin": LAT_MIN, "latMax": LAT_MAX},
+        "region": region,
+        "bounds": region_bounds(region),
         "frames": frames_meta,
     }
     return layer_obj, written_files, True
@@ -615,7 +687,11 @@ def pack_radar_layer(
     existing_layer: dict[str, Any] | None,
     out_dir: Path,
     force: bool,
+    region: str = DEFAULT_REGION,
 ) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    if region != DEFAULT_REGION:
+        print(f"[radar:{region}] No radar packer configured yet; skipping")
+        return existing_layer, [], False
     meta = json.loads(http_get_bytes(RAINVIEWER_META, timeout=12).decode("utf-8"))
     host = meta["host"]
     past = meta.get("radar", {}).get("past", [])
@@ -627,7 +703,12 @@ def pack_radar_layer(
     latest_time = int(recent[-1]["time"])
     version = str(latest_time)
 
-    if not force and existing_layer and existing_layer.get("version") == version:
+    if (
+        not force
+        and existing_layer
+        and existing_layer.get("version") == version
+        and isinstance(existing_layer.get("regions"), list)
+    ):
         print(f"[radar] Already up to date at {version}; skipping tile stitching")
         return existing_layer, [], False
 
@@ -664,12 +745,27 @@ def pack_radar_layer(
         return existing_layer, [], False
 
     next_expected = datetime.fromtimestamp(latest_time, tz=timezone.utc) + timedelta(minutes=12)
+    bounds = {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.7765736}
+    next_expected_iso = iso_utc(next_expected)
+    # Regional radar slots let the client pick the licensed source for the user's location.
+    # Today only the prototype East Asia RainViewer slot is published; future packers add
+    # e.g. {"id": "us", "source": "noaa-mrms", ...} and {"id": "global", "source": "gfs-refc", ...}
+    # here without breaking older clients, which keep reading the top-level frames/bounds.
+    region_obj = {
+        "id": "east-asia",
+        "source": "rainviewer",
+        "bounds": bounds,
+        "nextExpectedAt": next_expected_iso,
+        "frames": frames_meta,
+    }
     layer_obj = {
         "version": str(frames_meta[-1]["time"]),
         "publishedAt": iso_utc(now),
-        "nextExpectedAt": iso_utc(next_expected),
-        "bounds": {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.7765736},
+        "nextExpectedAt": next_expected_iso,
+        "source": "rainviewer",
+        "bounds": bounds,
         "frames": frames_meta,
+        "regions": [region_obj],
     }
     return layer_obj, written_files, True
 
@@ -779,7 +875,10 @@ def pack_typhoons_layer(
     existing_layer: dict[str, Any] | None,
     out_dir: Path,
     force: bool,
+    region: str = DEFAULT_REGION,
 ) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    if region != DEFAULT_REGION:
+        return existing_layer, [], False
     list_raw = http_get_bytes(NMC_TYPHOON_LIST, timeout=12).decode("utf-8", errors="replace")
     ty_list = unwrap_jsonp(list_raw).get("typhoonList", [])
     active_ids = [
@@ -902,14 +1001,27 @@ def _relative_asset_path(file_value: str) -> str:
     return file_value
 
 
+def _iter_manifest_frames(layer: dict[str, Any]):
+    """Yields legacy top-level frames plus any regional radar slot frames."""
+    for frame in layer.get("frames", []):
+        if isinstance(frame, dict):
+            yield frame
+    for region in layer.get("regions", []) or []:
+        if not isinstance(region, dict):
+            continue
+        for frame in region.get("frames", []):
+            if isinstance(frame, dict):
+                yield frame
+
+
 def _manifest_referenced_files(manifest: dict[str, Any]) -> set[str]:
     referenced: set[str] = set()
     layers = manifest.get("layers", {})
     for key in ("gfs", "ecmwfTemp", "radar"):
         layer = layers.get(key)
         if isinstance(layer, dict):
-            for frame in layer.get("frames", []):
-                if isinstance(frame, dict) and frame.get("file"):
+            for frame in _iter_manifest_frames(layer):
+                if frame.get("file"):
                     referenced.add(_relative_asset_path(str(frame["file"])))
     typhoons = layers.get("typhoons")
     if isinstance(typhoons, dict) and typhoons.get("file"):
@@ -930,8 +1042,8 @@ def apply_asset_base(manifest: dict[str, Any], asset_base: str) -> dict[str, Any
     for key in ("gfs", "ecmwfTemp", "radar"):
         layer = layers.get(key)
         if isinstance(layer, dict):
-            for frame in layer.get("frames", []):
-                if isinstance(frame, dict) and frame.get("file"):
+            for frame in _iter_manifest_frames(layer):
+                if frame.get("file"):
                     frame["file"] = rewrite(str(frame["file"]))
     typhoons = layers.get("typhoons")
     if isinstance(typhoons, dict) and typhoons.get("file"):
@@ -949,6 +1061,16 @@ def prune_unreferenced_files(
     now = time.time() if now_epoch is None else now_epoch
     keep: set[str] = {"manifest.json", "gfs_latest.json", RETENTION_FILE, ".nojekyll"}
     referenced = _manifest_referenced_files(manifest)
+    for region in (manifest.get("regions") or {}).values():
+        if isinstance(region, dict) and region.get("manifest"):
+            keep.add(str(region["manifest"]).lstrip("/"))
+    for shard_path in sorted(out_dir.glob("regions/*/manifest.json")):
+        keep.add(shard_path.relative_to(out_dir).as_posix())
+        try:
+            shard = json.loads(shard_path.read_text(encoding="utf-8"))
+            referenced |= _manifest_referenced_files(shard)
+        except (OSError, ValueError):
+            pass
     keep |= referenced
 
     retention_path = out_dir / RETENTION_FILE
@@ -1000,6 +1122,11 @@ def main() -> int:
         default="gfs,ecmwf,radar,typhoons",
         help="Comma-separated layers to check/pack: gfs,ecmwf,radar,typhoons",
     )
+    parser.add_argument(
+        "--regions",
+        default=os.environ.get("FEED_REGIONS", "east-asia,north-america"),
+        help="Comma-separated region ids to pack: east-asia,north-america",
+    )
     parser.add_argument("--out-dir", default="dist", help="Local output directory")
     parser.add_argument(
         "--state-url",
@@ -1013,12 +1140,15 @@ def main() -> int:
 
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    requested = {x.strip().lower() for x in args.layers.split(",") if x.strip()}
+    requested_layers = {x.strip().lower() for x in args.layers.split(",") if x.strip()}
+    requested_regions = [x.strip().lower() for x in args.regions.split(",") if x.strip()]
     now = utc_now()
+    state_url = args.state_url.strip() or None
+    asset_base = os.environ.get("FEED_ASSET_BASE_URL", "")
 
-    manifest = load_existing_manifest(out_dir, args.state_url.strip() or None)
-    previous_manifest = copy.deepcopy(manifest)
-    layers = manifest.setdefault("layers", {})
+    root_manifest = load_existing_manifest(out_dir, state_url)
+    previous_manifest = copy.deepcopy(root_manifest)
+    root_regions = copy.deepcopy(root_manifest.get("regions")) if isinstance(root_manifest.get("regions"), dict) else {}
     changed_files: list[Path] = []
     any_changed = False
 
@@ -1029,31 +1159,73 @@ def main() -> int:
         ("typhoons", "typhoons", pack_typhoons_layer),
     ]
 
-    for cli_name, manifest_key, fn in runners:
-        if cli_name not in requested:
+    for region in requested_regions:
+        if region not in REGIONS:
+            print(f"[manifest] Unknown region {region!r}; skipping", file=sys.stderr)
             continue
-        try:
-            updated_layer, files, changed = fn(now, layers.get(manifest_key), out_dir, args.force)
-            if updated_layer is not None:
-                layers[manifest_key] = updated_layer
-            if changed:
-                any_changed = True
-                changed_files.extend(files)
-        except Exception as exc:
-            print(f"[{cli_name}] ERROR: {exc}", file=sys.stderr)
+        region_manifest = load_existing_region_manifest(out_dir, state_url, region, root_manifest)
+        layers = region_manifest.setdefault("layers", {})
+        region_changed = False
+        for cli_name, manifest_key, fn in runners:
+            if cli_name not in requested_layers:
+                continue
+            try:
+                updated_layer, files, changed = fn(
+                    now, layers.get(manifest_key), out_dir, args.force, region=region
+                )
+                if updated_layer is not None:
+                    layers[manifest_key] = updated_layer
+                if changed:
+                    region_changed = True
+                    any_changed = True
+                    changed_files.extend(files)
+            except Exception as exc:
+                print(f"[{cli_name}:{region}] ERROR: {exc}", file=sys.stderr)
+
+        shard_path = out_dir / region_manifest_rel(region)
+        if region_changed or not shard_path.exists():
+            region_manifest["schemaVersion"] = 2
+            region_manifest["region"] = region
+            region_manifest["label"] = REGIONS[region]["label"]
+            region_manifest["bounds"] = region_bounds(region)
+            region_manifest["generatedAt"] = iso_utc(now)
+            shard_path.parent.mkdir(parents=True, exist_ok=True)
+            published_shard = apply_asset_base(region_manifest, asset_base)
+            shard_path.write_text(json.dumps(published_shard, ensure_ascii=False, indent=2), encoding="utf-8")
+            changed_files.append(shard_path)
+        root_regions[region] = {
+            "id": region,
+            "label": REGIONS[region]["label"],
+            "bounds": region_bounds(region),
+            "manifest": region_manifest_rel(region),
+        }
+        if region == DEFAULT_REGION:
+            # Legacy clients read only the top-level East Asia layers.
+            root_manifest["layers"] = copy.deepcopy(region_manifest.get("layers", {}))
+        print(f"[manifest] Region {region}: {'updated' if region_changed else 'unchanged'}")
+
+    root_manifest["schemaVersion"] = 2
+    root_manifest["generatedAt"] = iso_utc(now)
+    root_manifest["defaultRegion"] = DEFAULT_REGION
+    root_manifest["regions"] = root_regions
+    root_changed = (
+        any_changed
+        or not (out_dir / "manifest.json").exists()
+        or previous_manifest.get("schemaVersion") != 2
+        or previous_manifest.get("regions") != root_regions
+        or previous_manifest.get("layers") != root_manifest.get("layers")
+    )
 
     marker = out_dir.parent / ".feed_changed"
     marker.unlink(missing_ok=True)
 
-    if any_changed or not (out_dir / "manifest.json").exists():
-        manifest["schemaVersion"] = 1
-        manifest["generatedAt"] = iso_utc(now)
+    if root_changed:
         manifest_path = out_dir / "manifest.json"
-        published_manifest = apply_asset_base(manifest, os.environ.get("FEED_ASSET_BASE_URL", ""))
+        published_manifest = apply_asset_base(root_manifest, asset_base)
         manifest_path.write_text(json.dumps(published_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         changed_files.append(manifest_path)
         if args.prune:
-            retention_path = prune_unreferenced_files(out_dir, manifest, previous_manifest=previous_manifest)
+            retention_path = prune_unreferenced_files(out_dir, root_manifest, previous_manifest=previous_manifest)
             changed_files.append(retention_path)
         marker.write_text("1", encoding="utf-8")
         print(f"[manifest] Updated {manifest_path} ({len(changed_files)} file(s) staged)")

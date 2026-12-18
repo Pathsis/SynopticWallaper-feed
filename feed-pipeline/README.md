@@ -22,9 +22,9 @@
 
 | 图层 | 上游源 | 更新节奏 | 探测与打包逻辑 |
 | :--- | :--- | :--- | :--- |
-| `gfs` | NOAA GFS 0.25° + GEFS PM2.5（AWS S3） | 每日 4 次（`00Z/06Z/12Z/18Z` 后 3.5–5h） | 先 `HEAD` 探测 `.idx`；版本未变直接跳过；有新起报时一次性打包 `f000..f012` 3-Panel RGB PNG，同时输出兼容旧版的 `gfs_latest.json` |
-| `ecmwfTemp` | ECMWF Open Data 0.1° `2t` | 每日 4 次（滞后 6–8h） | 按 `.index` 探测最新 run + 未来 3 个时效，仅 Range 拉取 `2t` 并打包为客户端原生 `ECM1` 二进制（gzip 压缩约 700 KB） |
-| `radar` | RainViewer 多普勒雷达 | 约每 10 分钟 1 帧 | 对比 `past[-1].time`；仅拼接新增的观测帧（12 张 512px 瓦片 → 1 张 PNG），客户端只需增量下最新 1 帧 |
+| `gfs` | NOAA GFS 0.25° + GEFS PM2.5（AWS S3） | 每日 4 次（`00Z/06Z/12Z/18Z` 后 3.5–5h） | 按区域裁剪（东亚 / 北美）并写入 `gfs/<region>/<cycle>/`；先 `HEAD` 探测 `.idx`，有新起报时打包 `f000..f012` 3-Panel RGB PNG；`gfs_latest.json` 保留为东亚旧客户端兼容 |
+| `ecmwfTemp` | ECMWF Open Data 0.1° `2t` | 每日 4 次（滞后 6–8h） | 按区域裁剪并写入 `ecmwf/<region>/<run>/`，仅 Range 拉取 `2t` 打包为 `ECM1`（文件头写入该区域 bounds） |
+| `radar` | RainViewer 多普勒雷达（东亚原型槽位） | 约每 10 分钟 1 帧 | 对比 `past[-1].time`；仅拼接新增的观测帧（12 张 512px 瓦片 → 1 张 PNG），客户端只需增量下最新 1 帧。清单同时在 `layers.radar.source` 与 `layers.radar.regions[]` 预留区域雷达切换位（`id`/`source`/`bounds`/`frames`/`nextExpectedAt`），后续可追加 `us` → `noaa-mrms`、`global` → `gfs-refc` 等合规源；旧客户端继续读取顶层 `frames`/`bounds` |
 | `typhoons` | 中央气象台台风网 | 每 1–3 小时（有台风时 30 分钟） | 对比 JSON 内容哈希，无变化不上传 |
 
 ## 客户端如何配合（UnifiedFeedClient）
@@ -33,3 +33,8 @@
 - 每个图层把清单里的版本/帧名（如 GFS 的 `version#file`）与本地记录比对，未变化不下载数据文件；雷达帧按观测时间复用已缓存的帧，只下载新到的帧。
 - 清单的 `nextExpectedAt` 会写入本地（`feed_gfs_next_ms` / `feed_ecmwf_next_ms` / `feed_radar_next_ms`），后台同步据此判断该图层是否该再检查，而不是等固定的冷却时间。
 - 若 `manifest.json` 返回 404/403（未部署），或清单里没有某个图层，该图层自动回退到原有的直连抓取（或旧的 `gfs_latest.json` 自定义源）。
+
+
+## 区域分片
+
+根 `manifest.json` 仅索引 `regions/<region>/manifest.json`；各区域分片只包含本区域图层元数据与资产。当前支持 `east-asia` 与 `north-america`，可通过 `--regions east-asia,north-america`（或 `FEED_REGIONS`）选择打包区域；欧洲 / 大洋洲仅预留客户端区域目录与雷达槽位。
