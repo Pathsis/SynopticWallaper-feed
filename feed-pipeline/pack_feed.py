@@ -64,16 +64,28 @@ REGIONS: dict[str, dict[str, Any]] = {
 DEFAULT_REGION = "east-asia"
 
 # RainViewer Web-Mercator tile grids stitched per region (512 px tiles).
-RADAR_REGIONS: dict[str, dict[str, Any]] = {
-    "east-asia": {
-        "bounds": {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.7765736},
-        "zoom": 4, "xMin": 11, "xMax": 14, "yMin": 5, "yMax": 7,
-    },
-    "north-america": {
-        # z=3, x=0..2, y=1..3 covers -180..-45°E and 0..79.17°N (all of Canada, US & Mexico).
-        "bounds": {"lonMin": -180.0, "lonMax": -45.0, "latMin": 0.0, "latMax": 79.1713346},
-        "zoom": 3, "xMin": 0, "xMax": 2, "yMin": 1, "yMax": 3,
-    },
+RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
+    "east-asia": [
+        {
+            "id": "east-asia",
+            "bounds": {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.7765736},
+            "zoom": 4, "xMin": 11, "xMax": 14, "yMin": 5, "yMax": 7,
+        }
+    ],
+    "north-america": [
+        {
+            # z=5, x=6..10, y=10..14: eastern US/Canada around NYC at 2560x2560 px.
+            "id": "north-america-east",
+            "bounds": {"lonMin": -112.5, "lonMax": -56.25, "latMin": 11.178402, "latMax": 55.776573},
+            "zoom": 5, "xMin": 6, "xMax": 10, "yMin": 10, "yMax": 14,
+        },
+        {
+            # z=5, x=3..7, y=10..14: western US/Canada at 2560x2560 px.
+            "id": "north-america-west",
+            "bounds": {"lonMin": -146.25, "lonMax": -90.0, "latMin": 11.178402, "latMax": 55.776573},
+            "zoom": 5, "xMin": 3, "xMax": 7, "yMin": 10, "yMax": 14,
+        },
+    ],
 }
 
 
@@ -667,8 +679,7 @@ def pack_ecmwf_layer(
 # Layer 3: RainViewer Doppler Radar (12-tile stitched 2048x1536 PNG)
 # ---------------------------------------------------------------------------
 
-def stitch_rainviewer_frame(host: str, frame_path: str, region: str = DEFAULT_REGION) -> bytes | None:
-    cfg = RADAR_REGIONS[region]
+def stitch_rainviewer_frame(host: str, frame_path: str, cfg: dict[str, Any]) -> bytes | None:
     xs = range(cfg["xMin"], cfg["xMax"] + 1)
     ys = range(cfg["yMin"], cfg["yMax"] + 1)
     zoom = cfg["zoom"]
@@ -706,7 +717,8 @@ def pack_radar_layer(
     force: bool,
     region: str = DEFAULT_REGION,
 ) -> tuple[dict[str, Any] | None, list[Path], bool]:
-    if region not in RADAR_REGIONS:
+    slots = RADAR_REGIONS.get(region)
+    if not slots:
         print(f"[radar:{region}] No radar packer configured for this region; skipping")
         return existing_layer, [], False
     meta = json.loads(http_get_bytes(RAINVIEWER_META, timeout=12).decode("utf-8"))
@@ -719,72 +731,79 @@ def pack_radar_layer(
     recent = past[-4:]
     latest_time = int(recent[-1]["time"])
     version = str(latest_time)
+    slot_ids = [slot["id"] for slot in slots]
+    existing_regions = {
+        r.get("id"): r for r in (existing_layer or {}).get("regions", []) if isinstance(r, dict) and r.get("id")
+    }
 
     if (
         not force
         and existing_layer
         and existing_layer.get("version") == version
-        and isinstance(existing_layer.get("regions"), list)
+        and all(sid in existing_regions for sid in slot_ids)
     ):
-        print(f"[radar] Already up to date at {version}; skipping tile stitching")
-        return existing_layer, [], False
-
-    existing_by_time = {
-        int(f["time"]): f for f in (existing_layer or {}).get("frames", []) if "time" in f
-    }
-
-    (out_dir / "radar" / region).mkdir(parents=True, exist_ok=True)
-    written_files: list[Path] = []
-    frames_meta: list[dict[str, Any]] = []
-
-    for item in recent:
-        ts = int(item["time"])
-        rel_path = f"radar/{region}/{ts}.png"
-        if not force and ts in existing_by_time:
-            frames_meta.append(existing_by_time[ts])
-            continue
-        png_bytes = stitch_rainviewer_frame(host, item["path"], region)
-        if png_bytes is None:
-            print(f"[radar] Incomplete tile batch for {ts}; skipping frame")
-            continue
-        dst = out_dir / rel_path
-        dst.write_bytes(png_bytes)
-        written_files.append(dst)
-        frames_meta.append({
-            "time": ts,
-            "validUtc": iso_utc(datetime.fromtimestamp(ts, tz=timezone.utc)),
-            "file": rel_path,
-            "bytes": len(png_bytes),
-        })
-        print(f"[radar] Stitched {rel_path} ({len(png_bytes) // 1024} KB)")
-
-    if not frames_meta:
+        print(f"[radar:{region}] Already up to date at {version}; skipping tile stitching")
         return existing_layer, [], False
 
     next_expected = datetime.fromtimestamp(latest_time, tz=timezone.utc) + timedelta(minutes=12)
-    bounds = RADAR_REGIONS[region]["bounds"]
     next_expected_iso = iso_utc(next_expected)
-    region_obj = {
-        "id": region,
-        "source": "rainviewer",
-        "bounds": bounds,
-        "nextExpectedAt": next_expected_iso,
-        "frames": frames_meta,
-    }
+    written_files: list[Path] = []
+    region_objs: list[dict[str, Any]] = []
+
+    for slot in slots:
+        slot_id = slot["id"]
+        existing_frames = {
+            int(f["time"]): f for f in (existing_regions.get(slot_id) or {}).get("frames", []) if "time" in f
+        }
+        (out_dir / "radar" / slot_id).mkdir(parents=True, exist_ok=True)
+        frames_meta: list[dict[str, Any]] = []
+        for item in recent:
+            ts = int(item["time"])
+            rel_path = f"radar/{slot_id}/{ts}.png"
+            if not force and ts in existing_frames and existing_frames[ts].get("file"):
+                frames_meta.append(existing_frames[ts])
+                continue
+            png_bytes = stitch_rainviewer_frame(host, item["path"], slot)
+            if png_bytes is None:
+                print(f"[radar:{slot_id}] Incomplete tile batch for {ts}; skipping frame")
+                continue
+            dst = out_dir / rel_path
+            dst.write_bytes(png_bytes)
+            written_files.append(dst)
+            frames_meta.append({
+                "time": ts,
+                "validUtc": iso_utc(datetime.fromtimestamp(ts, tz=timezone.utc)),
+                "file": rel_path,
+                "bytes": len(png_bytes),
+            })
+            print(f"[radar:{slot_id}] Stitched {rel_path} ({len(png_bytes) // 1024} KB)")
+        if not frames_meta:
+            continue
+        region_objs.append({
+            "id": slot_id,
+            "source": "rainviewer",
+            "bounds": slot["bounds"],
+            "nextExpectedAt": next_expected_iso,
+            "frames": frames_meta,
+        })
+
+    if not region_objs:
+        return existing_layer, [], False
+
+    primary = region_objs[0]
     layer_obj = {
-        "version": str(frames_meta[-1]["time"]),
+        "version": str(primary["frames"][-1]["time"]),
         "publishedAt": iso_utc(now),
         "nextExpectedAt": next_expected_iso,
         "region": region,
         "source": "rainviewer",
-        "bounds": bounds,
-        "frames": frames_meta,
-        "regions": [region_obj],
+        "bounds": primary["bounds"],
+        "frames": primary["frames"],
+        "regions": region_objs,
     }
     return layer_obj, written_files, True
 
 
-# ---------------------------------------------------------------------------
 # Layer 4: CMA Active Typhoon Tracks
 # ---------------------------------------------------------------------------
 
