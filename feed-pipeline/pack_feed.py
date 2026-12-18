@@ -1212,6 +1212,157 @@ def pack_hrrr_layer(
 
 
 # ---------------------------------------------------------------------------
+# Layer 3c: DWD RADOLAN RV observed radar composite (central Europe, CC BY 4.0)
+# ---------------------------------------------------------------------------
+
+DWD_RV_BASE = "https://opendata.dwd.de/weather/radar/composite/wn"
+DWD_BOUNDS = {"lonMin": 1.0, "lonMax": 19.5, "latMin": 45.5, "latMax": 56.0}
+
+
+def dwd_list_recent_tars(limit: int = 4) -> list[tuple[int, str]]:
+    html = http_get_bytes(f"{DWD_RV_BASE}/", timeout=20).decode("utf-8", errors="replace")
+    names = re.findall(r'href="(composite_wn_(\d{8})_(\d{4})\.tar)"', html)
+    entries: list[tuple[int, str]] = []
+    for name, date_str, hhmm in names:
+        dt = datetime.strptime(date_str + hhmm, "%Y%m%d%H%M").replace(tzinfo=timezone.utc)
+        entries.append((int(dt.timestamp()), name))
+    entries = sorted(set(entries))
+    return entries[-limit:]
+
+
+def pack_dwd_rv_frame_png(h5_bytes: bytes) -> bytes | None:
+    import io
+    import tarfile
+    import numpy as np
+    from pyproj import Transformer
+    with tarfile.open(fileobj=io.BytesIO(h5_bytes), mode="r:*") as tf:
+        member = None
+        for m in tf.getmembers():
+            if m.name.endswith("_000-hd5"):
+                member = m
+                break
+        if member is None:
+            return None
+        raw_h5 = tf.extractfile(member).read()
+    import h5py
+    with h5py.File(io.BytesIO(raw_h5), "r") as f:
+        data = f["dataset1/data1/data"][:]
+        what = f["dataset1/data1/what"].attrs
+        gain = float(what["gain"]); offset = float(what["offset"])
+        where = f["where"].attrs
+        projdef = where["projdef"].decode()
+        ul_lon = float(where["UL_lon"]); ul_lat = float(where["UL_lat"])
+        lr_lon = float(where["LR_lon"]); lr_lat = float(where["LR_lat"])
+        ll_lon = float(where["LL_lon"]); ll_lat = float(where["LL_lat"])
+        xsize = int(where["xsize"]); ysize = int(where["ysize"])
+    dbz = data.astype(np.float32) * gain + offset
+    dbz[data == 0] = -99.0
+    dbz[data == 65535] = -99.0
+    dbz[data == 4294967295] = -99.0
+    nx = int(round((DWD_BOUNDS["lonMax"] - DWD_BOUNDS["lonMin"]) / 0.02)) + 1
+    ny = int(round((DWD_BOUNDS["latMax"] - DWD_BOUNDS["latMin"]) / 0.02)) + 1
+    lons = np.linspace(DWD_BOUNDS["lonMin"], DWD_BOUNDS["lonMax"], nx)
+    lats = np.linspace(DWD_BOUNDS["latMin"], DWD_BOUNDS["latMax"], ny)
+    lon2d, lat2d = np.meshgrid(lons, lats)
+    tr = Transformer.from_crs("EPSG:4326", projdef, always_xy=True)
+    x, y = tr.transform(lon2d, lat2d)
+    x_ul, y_ul = tr.transform(ul_lon, ul_lat)
+    x_lr, y_lr = tr.transform(lr_lon, lr_lat)
+    x_ll, y_ll = tr.transform(ll_lon, ll_lat)
+    sx = (x_lr - x_ul) / max(1, xsize - 1)
+    sy = (y_ll - y_ul) / max(1, ysize - 1)
+    cols = (x - x_ul) / sx
+    rows = (y - y_ul) / sy
+    r = rows.astype(np.float32); c = cols.astype(np.float32)
+    valid = (r >= 0) & (r <= ysize - 1) & (c >= 0) & (c <= xsize - 1)
+    r0 = np.clip(np.floor(r).astype(np.int32), 0, ysize - 2)
+    c0 = np.clip(np.floor(c).astype(np.int32), 0, xsize - 2)
+    fr = np.clip(r - r0, 0.0, 1.0); fc = np.clip(c - c0, 0.0, 1.0)
+    sample = (
+        dbz[r0, c0] * (1 - fr) * (1 - fc) +
+        dbz[r0, c0 + 1] * (1 - fr) * fc +
+        dbz[r0 + 1, c0] * fr * (1 - fc) +
+        dbz[r0 + 1, c0 + 1] * fr * fc
+    )
+    sample = np.where(valid, sample, -99.0).astype(np.float32)
+    rgba = colorize_mrms_reflectivity(sample)
+    img = Image.fromarray(rgba, mode="RGBA")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def pack_radar_dwd_layer(
+    now: datetime,
+    existing_layer: dict[str, Any] | None,
+    out_dir: Path,
+    force: bool,
+    region: str = DEFAULT_REGION,
+) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    if region != "europe":
+        return existing_layer, [], False
+    recent = dwd_list_recent_tars(4)
+    if not recent:
+        print("[radarEu] No DWD RV files found; keeping existing")
+        return existing_layer, [], False
+    version = str(recent[-1][0])
+    if not force and existing_layer and existing_layer.get("version") == version:
+        print(f"[radarEu] Already up to date at {version}; skipping")
+        return existing_layer, [], False
+    existing_regions = (existing_layer or {}).get("regions") or []
+    existing_by_time = {
+        int(f["time"]): f for f in (existing_regions[0].get("frames", []) if existing_regions else []) if "time" in f
+    }
+    (out_dir / "radar" / "europe-dwd").mkdir(parents=True, exist_ok=True)
+    written_files: list[Path] = []
+    frames_meta: list[dict[str, Any]] = []
+    for ts, name in recent:
+        rel_path = f"radar/europe-dwd/{ts}.png"
+        if not force and ts in existing_by_time and existing_by_time[ts].get("file"):
+            frames_meta.append(existing_by_time[ts])
+            continue
+        try:
+            tar_bytes = http_get_bytes(f"{DWD_RV_BASE}/{name}", timeout=30)
+            png_bytes = pack_dwd_rv_frame_png(tar_bytes)
+        except Exception as exc:
+            print(f"[radarEu] Failed {name}: {exc}")
+            continue
+        if not png_bytes:
+            continue
+        dst = out_dir / rel_path
+        dst.write_bytes(png_bytes)
+        written_files.append(dst)
+        frames_meta.append({
+            "time": ts,
+            "validUtc": iso_utc(datetime.fromtimestamp(ts, tz=timezone.utc)),
+            "file": rel_path,
+            "bytes": len(png_bytes),
+        })
+        print(f"[radarEu] Packed {rel_path} ({len(png_bytes) // 1024} KB)")
+    if not frames_meta:
+        return existing_layer, [], False
+    next_expected = datetime.fromtimestamp(frames_meta[-1]["time"], tz=timezone.utc) + timedelta(minutes=6)
+    region_obj = {
+        "id": "europe-dwd",
+        "source": "dwd-radolan-rv",
+        "bounds": DWD_BOUNDS,
+        "nextExpectedAt": iso_utc(next_expected),
+        "frames": frames_meta,
+    }
+    layer_obj = {
+        "version": str(frames_meta[-1]["time"]),
+        "publishedAt": iso_utc(now),
+        "nextExpectedAt": iso_utc(next_expected),
+        "region": "europe",
+        "source": "dwd-radolan-rv",
+        "bounds": DWD_BOUNDS,
+        "frames": [],
+        "regions": [region_obj],
+    }
+    return layer_obj, written_files, True
+
+
+# ---------------------------------------------------------------------------
 
 def stitch_rainviewer_frame(host: str, frame_path: str, cfg: dict[str, Any]) -> bytes | None:
     xs = range(cfg["xMin"], cfg["xMax"] + 1)
@@ -1584,7 +1735,7 @@ def _iter_manifest_frames(layer: dict[str, Any]):
 def _manifest_referenced_files(manifest: dict[str, Any]) -> set[str]:
     referenced: set[str] = set()
     layers = manifest.get("layers", {})
-    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "hrrr", "radar", "radarUs"):
+    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "hrrr", "radar", "radarUs", "radarEu"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in _iter_manifest_frames(layer):
@@ -1606,7 +1757,7 @@ def apply_asset_base(manifest: dict[str, Any], asset_base: str) -> dict[str, Any
 
     published = copy.deepcopy(manifest)
     layers = published.get("layers", {})
-    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "hrrr", "radar", "radarUs"):
+    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "hrrr", "radar", "radarUs", "radarEu"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in _iter_manifest_frames(layer):
@@ -1686,7 +1837,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="SynopticWeather unified feed packager")
     parser.add_argument(
         "--layers",
-        default="gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,typhoons",
+        default="gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,typhoons",
         help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfmodel,radar,typhoons",
     )
     parser.add_argument(
@@ -1726,6 +1877,7 @@ def main() -> int:
         ("hrrr", "hrrr", pack_hrrr_layer),
         ("radar", "radar", pack_radar_layer),
         ("radarus", "radarUs", pack_radar_mrms_layer),
+        ("radareu", "radarEu", pack_radar_dwd_layer),
         ("typhoons", "typhoons", pack_typhoons_layer),
     ]
 
