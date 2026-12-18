@@ -1326,8 +1326,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="SynopticWeather unified feed packager")
     parser.add_argument(
         "--layers",
-        default="gfs,ecmwf,ecmwfModel,radar,typhoons",
-        help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfModel,radar,typhoons",
+        default="gfs,ecmwf,ecmwfmodel,radar,typhoons",
+        help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfmodel,radar,typhoons",
     )
     parser.add_argument(
         "--regions",
@@ -1362,7 +1362,7 @@ def main() -> int:
     runners = [
         ("gfs", "gfs", pack_gfs_layer),
         ("ecmwf", "ecmwfTemp", pack_ecmwf_layer),
-        ("ecmwfModel", "ecmwfModel", pack_ecmwf_model_layer),
+        ("ecmwfmodel", "ecmwfModel", pack_ecmwf_model_layer),
         ("radar", "radar", pack_radar_layer),
         ("typhoons", "typhoons", pack_typhoons_layer),
     ]
