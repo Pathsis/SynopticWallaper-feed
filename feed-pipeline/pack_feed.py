@@ -892,6 +892,16 @@ def _retention_ttl(rel: str) -> int:
     return RETENTION_DEFAULT_TTL_SECONDS
 
 
+def _relative_asset_path(file_value: str) -> str:
+    """Turns an absolute CDN asset URL back into its repo-relative path."""
+    if file_value.startswith("http://") or file_value.startswith("https://"):
+        for marker in ("gfs/", "ecmwf/", "radar/", "typhoons/"):
+            idx = file_value.find("/" + marker)
+            if idx >= 0:
+                return file_value[idx + 1:]
+    return file_value
+
+
 def _manifest_referenced_files(manifest: dict[str, Any]) -> set[str]:
     referenced: set[str] = set()
     layers = manifest.get("layers", {})
@@ -900,11 +910,36 @@ def _manifest_referenced_files(manifest: dict[str, Any]) -> set[str]:
         if isinstance(layer, dict):
             for frame in layer.get("frames", []):
                 if isinstance(frame, dict) and frame.get("file"):
-                    referenced.add(str(frame["file"]))
+                    referenced.add(_relative_asset_path(str(frame["file"])))
     typhoons = layers.get("typhoons")
     if isinstance(typhoons, dict) and typhoons.get("file"):
-        referenced.add(str(typhoons["file"]))
+        referenced.add(_relative_asset_path(str(typhoons["file"])))
     return referenced
+
+
+def apply_asset_base(manifest: dict[str, Any], asset_base: str) -> dict[str, Any]:
+    """Publishes immutable assets under a separate CDN origin while keeping manifests source-relative."""
+    base = asset_base.strip().rstrip("/")
+    if not base:
+        return manifest
+
+    def rewrite(file_value: str) -> str:
+        if file_value.startswith("http://") or file_value.startswith("https://"):
+            return file_value
+        return f"{base}/{file_value.lstrip('/')}"
+
+    published = copy.deepcopy(manifest)
+    layers = published.get("layers", {})
+    for key in ("gfs", "ecmwfTemp", "radar"):
+        layer = layers.get(key)
+        if isinstance(layer, dict):
+            for frame in layer.get("frames", []):
+                if isinstance(frame, dict) and frame.get("file"):
+                    frame["file"] = rewrite(str(frame["file"]))
+    typhoons = layers.get("typhoons")
+    if isinstance(typhoons, dict) and typhoons.get("file"):
+        typhoons["file"] = rewrite(str(typhoons["file"]))
+    return published
 
 
 def prune_unreferenced_files(
@@ -915,7 +950,7 @@ def prune_unreferenced_files(
 ) -> Path:
     """Deletes expired files while keeping a grace window for cached manifests (keeps feed-data compact)."""
     now = time.time() if now_epoch is None else now_epoch
-    keep: set[str] = {"manifest.json", "gfs_latest.json", RETENTION_FILE}
+    keep: set[str] = {"manifest.json", "gfs_latest.json", RETENTION_FILE, ".nojekyll"}
     referenced = _manifest_referenced_files(manifest)
     keep |= referenced
 
@@ -1017,7 +1052,8 @@ def main() -> int:
         manifest["schemaVersion"] = 1
         manifest["generatedAt"] = iso_utc(now)
         manifest_path = out_dir / "manifest.json"
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        published_manifest = apply_asset_base(manifest, os.environ.get("FEED_ASSET_BASE_URL", ""))
+        manifest_path.write_text(json.dumps(published_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         changed_files.append(manifest_path)
         if args.prune:
             retention_path = prune_unreferenced_files(out_dir, manifest, previous_manifest=previous_manifest)

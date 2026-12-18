@@ -58,8 +58,16 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r feed-pipeline/requirements.txt
 
+      - name: Resolve immutable asset CDN base (jsDelivr mode)
+        id: asset_base
+        run: |
+          if [ -z "$R2_BUCKET" ]; then
+            echo "base=https://gcore.jsdelivr.net/gh/${{ github.repository }}@feed-data" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Probe and pack updated model layers
         env:
+          FEED_ASSET_BASE_URL: ${{ steps.asset_base.outputs.base }}
           FEED_PUBLIC_BASE_URL: ${{ secrets.FEED_PUBLIC_BASE_URL }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
@@ -86,6 +94,7 @@ jobs:
             exit 0
           fi
           cd feed-dist
+          touch .nojekyll
           git init -b feed-data
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
