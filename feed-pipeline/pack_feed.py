@@ -1136,8 +1136,7 @@ def pack_hrrr_layer(
         return existing_layer, [], False
     print(f"[hrrr] Packing {version} fhrs {HRRR_FHRS}")
     cols, rows = hrrr_target_grid()
-    rel_dir = Path("hrrr") / version
-    rel_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "hrrr" / version).mkdir(parents=True, exist_ok=True)
     written_files: list[Path] = []
     frames_meta: list[dict[str, Any]] = []
     for fhr in HRRR_FHRS:
