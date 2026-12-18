@@ -1033,7 +1033,7 @@ def locate_hrrr_idx_fields(idx_text: str) -> dict[str, tuple[int, int]]:
         if key not in HRRR_WANTED.values() or key in found:
             continue
         end = records[i + 1][0] - 1 if i + 1 < len(records) else offset + 5_000_000
-        found[key] = (offset, end - offset + 1)
+        found[key] = (offset, end)
     return found
 
 
