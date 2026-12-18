@@ -21,6 +21,7 @@ import os
 import struct
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -417,20 +418,41 @@ def ecmwf_bundle_path(run_dt: datetime, step_h: int) -> str:
 
 
 def fetch_ecmwf_with_fallback(bundle_rel: str, byte_range: tuple[int, int] | None = None) -> bytes | None:
-    for base in (ECMWF_CLOUDFRONT, ECMWF_S3):
-        url = f"{base}/{bundle_rel}"
-        try:
-            r = SESSION.get(
-                url,
-                headers={"Range": f"bytes={byte_range[0]}-{byte_range[0] + byte_range[1] - 1}"} if byte_range else {},
-                timeout=60,
-            )
+    """Reads from CloudFront, then the regional S3 replica.
+
+    A bundle that is not published (403/404/410) returns None at once. The mirrors also throttle
+    anonymous clients on and off (HTTP 503 "SlowDown", 429); that is waited out a few times before
+    giving up, honouring Retry-After when the response carries it.
+    """
+    headers = {"Range": f"bytes={byte_range[0]}-{byte_range[0] + byte_range[1] - 1}"} if byte_range else {}
+    for attempt in range(4):
+        throttled = False
+        for base in (ECMWF_CLOUDFRONT, ECMWF_S3):
+            host = base.split("//", 1)[1].split("/", 1)[0]
+            url = f"{base}/{bundle_rel}"
+            wait = 3.0 * (attempt + 1)
+            try:
+                r = SESSION.get(url, headers=headers, timeout=60)
+            except requests.RequestException as exc:
+                print(f"[ecmwf] {host}: {exc}")
+                throttled = True
+                continue
             if r.status_code in (403, 404, 410):
-                return None
+                continue
             if (byte_range is not None and r.status_code == 206) or (byte_range is None and r.status_code == 200):
                 return r.content
-        except requests.RequestException:
-            continue
+            print(f"[ecmwf] {host} HTTP {r.status_code} for {bundle_rel}")
+            if r.status_code in (429, 503) or r.status_code >= 500:
+                throttled = True
+                retry_after = r.headers.get("Retry-After")
+                if retry_after:
+                    try:
+                        wait = min(20.0, max(1.0, float(retry_after)))
+                    except ValueError:
+                        pass
+        if not throttled:
+            return None
+        time.sleep(wait)
     return None
 
 
@@ -539,6 +561,7 @@ def pack_ecmwf_layer(
         print(f"[ecmwf] Packed {rel_path} ({len(gz_bytes) // 1024} KB)")
 
     if not frames_meta:
+        print(f"[ecmwf] Could not pack any step of {version}; keeping existing")
         return existing_layer, [], False
 
     next_expected = found_run + timedelta(hours=14, minutes=30)
