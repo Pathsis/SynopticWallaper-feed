@@ -4,7 +4,7 @@ on:
   schedule:
     # RainViewer publishes new composite frames roughly every 10 minutes.
     # The script checks the latest timestamp first and skips stitching when unchanged.
-    - cron: "*/15 * * * *"
+    - cron: "3,18,33,48 * * * *"
   workflow_dispatch:
     inputs:
       force:

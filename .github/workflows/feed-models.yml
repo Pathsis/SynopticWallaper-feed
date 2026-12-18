@@ -4,7 +4,7 @@ on:
   schedule:
     # Probe twice per hour around NOAA GFS and ECMWF 0.1° release windows;
     # skips download immediately when upstream cycle has not changed.
-    - cron: "20,50 * * * *"
+    - cron: "22,52 * * * *"
   workflow_dispatch:
     inputs:
       layers:
