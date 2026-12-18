@@ -1141,7 +1141,7 @@ def pack_hrrr_layer(
     written_files: list[Path] = []
     frames_meta: list[dict[str, Any]] = []
     for fhr in HRRR_FHRS:
-        url = base_url.replace("f00.grib2", f"f{fhr:03d}.grib2")
+        url = base_url.replace("f00.grib2", f"f{fhr:02d}.grib2")
         try:
             idx_text = http_get_bytes(url + ".idx", timeout=12).decode("utf-8", errors="replace")
             ranges = locate_hrrr_idx_fields(idx_text)
