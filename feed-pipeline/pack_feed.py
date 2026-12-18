@@ -65,6 +65,11 @@ REGIONS: dict[str, dict[str, Any]] = {
         "label": "Europe",
         "bounds": {"lonMin": -15.0, "lonMax": 45.0, "latMin": 30.0, "latMax": 72.0},
     },
+    "oceania": {
+        "id": "oceania",
+        "label": "Oceania",
+        "bounds": {"lonMin": 105.0, "lonMax": 180.0, "latMin": -50.0, "latMax": 0.0},
+    },
 }
 DEFAULT_REGION = "east-asia"
 
@@ -103,6 +108,20 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
             "id": "europe-east",
             "bounds": {"lonMin": 11.25, "lonMax": 56.25, "latMin": 21.943046, "latMax": 66.513260},
             "zoom": 5, "xMin": 17, "xMax": 20, "yMin": 8, "yMax": 13,
+        },
+    ],
+    "oceania": [
+        {
+            # z=5, x=26..29, y=16..21: Australia and nearby seas at 2048x3072 px.
+            "id": "oceania-west",
+            "bounds": {"lonMin": 112.5, "lonMax": 157.5, "latMin": -48.922499, "latMax": 0.0},
+            "zoom": 5, "xMin": 26, "xMax": 29, "yMin": 16, "yMax": 21,
+        },
+        {
+            # z=5, x=30..31, y=17..21: New Zealand and South Pacific at 1024x2560 px.
+            "id": "oceania-east",
+            "bounds": {"lonMin": 157.5, "lonMax": 180.0, "latMin": -55.776573, "latMax": -11.178402},
+            "zoom": 5, "xMin": 30, "xMax": 31, "yMin": 17, "yMax": 21,
         },
     ],
 }
@@ -1178,7 +1197,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--regions",
-        default=os.environ.get("FEED_REGIONS", "east-asia,north-america,europe"),
+        default=os.environ.get("FEED_REGIONS", "east-asia,north-america,europe,oceania"),
         help="Comma-separated region ids to pack: east-asia,north-america",
     )
     parser.add_argument("--out-dir", default="dist", help="Local output directory")

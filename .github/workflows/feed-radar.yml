@@ -69,7 +69,7 @@ jobs:
           fi
           python3 feed-pipeline/pack_feed.py \
             --layers radar \
-            --regions "east-asia,north-america,europe" \
+            --regions "east-asia,north-america,europe,oceania" \
             --out-dir feed-dist \
             --prune \
             --upload \
