@@ -920,13 +920,10 @@ def _manifest_referenced_files(manifest: dict[str, Any]) -> set[str]:
 def apply_asset_base(manifest: dict[str, Any], asset_base: str) -> dict[str, Any]:
     """Publishes immutable assets under a separate CDN origin while keeping manifests source-relative."""
     base = asset_base.strip().rstrip("/")
-    if not base:
-        return manifest
 
     def rewrite(file_value: str) -> str:
-        if file_value.startswith("http://") or file_value.startswith("https://"):
-            return file_value
-        return f"{base}/{file_value.lstrip('/')}"
+        rel = _relative_asset_path(file_value).lstrip("/")
+        return f"{base}/{rel}" if base else rel
 
     published = copy.deepcopy(manifest)
     layers = published.get("layers", {})
