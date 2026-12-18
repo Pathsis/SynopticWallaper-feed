@@ -60,6 +60,11 @@ REGIONS: dict[str, dict[str, Any]] = {
         # Covers Canada, the contiguous US, Mexico and the Caribbean at the same 0.25° GFS grid.
         "bounds": {"lonMin": -170.0, "lonMax": -50.0, "latMin": 5.0, "latMax": 75.0},
     },
+    "europe": {
+        "id": "europe",
+        "label": "Europe",
+        "bounds": {"lonMin": -15.0, "lonMax": 45.0, "latMin": 30.0, "latMax": 72.0},
+    },
 }
 DEFAULT_REGION = "east-asia"
 
@@ -84,6 +89,20 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
             "id": "north-america-west",
             "bounds": {"lonMin": -146.25, "lonMax": -90.0, "latMin": 11.178402, "latMax": 55.776573},
             "zoom": 5, "xMin": 3, "xMax": 7, "yMin": 10, "yMax": 14,
+        },
+    ],
+    "europe": [
+        {
+            # z=5, x=14..17, y=8..13: western Europe (UK, France, Iberia, Italy) at 2048x3072 px.
+            "id": "europe-west",
+            "bounds": {"lonMin": -22.5, "lonMax": 22.5, "latMin": 21.943046, "latMax": 66.513260},
+            "zoom": 5, "xMin": 14, "xMax": 17, "yMin": 8, "yMax": 13,
+        },
+        {
+            # z=5, x=17..20, y=8..13: central/eastern Europe at 2048x3072 px.
+            "id": "europe-east",
+            "bounds": {"lonMin": 11.25, "lonMax": 56.25, "latMin": 21.943046, "latMax": 66.513260},
+            "zoom": 5, "xMin": 17, "xMax": 20, "yMin": 8, "yMax": 13,
         },
     ],
 }
@@ -1157,7 +1176,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--regions",
-        default=os.environ.get("FEED_REGIONS", "east-asia,north-america"),
+        default=os.environ.get("FEED_REGIONS", "east-asia,north-america,europe"),
         help="Comma-separated region ids to pack: east-asia,north-america",
     )
     parser.add_argument("--out-dir", default="dist", help="Local output directory")
