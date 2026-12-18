@@ -994,6 +994,225 @@ def pack_radar_mrms_layer(
 
 
 # ---------------------------------------------------------------------------
+# Layer 2c: NOAA HRRR 3 km CONUS surface field (temp, pressure, wind, precip, reflectivity)
+# ---------------------------------------------------------------------------
+
+HRRR_BUCKET = "https://noaa-hrrr-bdp-pds.s3.amazonaws.com"
+HRRR_NX, HRRR_NY = 1799, 1059
+HRRR_LAT1, HRRR_LON1 = 21.138123, -122.719528
+HRRR_LOV, HRRR_STD_LAT = -97.5, 38.5
+HRRR_DX = 3000.0
+HRRR_BOUNDS = {"lonMin": -125.0, "lonMax": -66.02, "latMin": 24.0, "latMax": 49.98}
+HRRR_FHRS = [0, 1, 2]
+HRRR_WANTED = {
+    "TMP": "TMP:2 m above ground",
+    "MSLMA": "MSLMA:mean sea level",
+    "UGRD": "UGRD:10 m above ground",
+    "VGRD": "VGRD:10 m above ground",
+    "PRATE": "PRATE:surface",
+    "REFC": "REFC:entire atmosphere",
+}
+
+
+def locate_hrrr_idx_fields(idx_text: str) -> dict[str, tuple[int, int]]:
+    records = []
+    for line in idx_text.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split(":")
+        if len(parts) < 6:
+            continue
+        try:
+            offset = int(parts[1])
+        except ValueError:
+            continue
+        records.append((offset, parts[0], f"{parts[3]}:{parts[4]}"))
+    records.sort()
+    found: dict[str, tuple[int, int]] = {}
+    for i, (offset, _num, key) in enumerate(records):
+        if key not in HRRR_WANTED.values() or key in found:
+            continue
+        end = records[i + 1][0] - 1 if i + 1 < len(records) else offset + 5_000_000
+        found[key] = (offset, end - offset + 1)
+    return found
+
+
+def decode_grib2_raw_values(raw: bytes) -> tuple[np.ndarray, int, int]:
+    if eccodes is None:
+        raise RuntimeError("eccodes Python package is required to decode GRIB2 messages")
+    gid = eccodes.codes_new_from_message(raw)
+    try:
+        ni = int(eccodes.codes_get(gid, "Ni"))
+        nj = int(eccodes.codes_get(gid, "Nj"))
+        vals = eccodes.codes_get_values(gid).astype(np.float32).reshape((nj, ni))
+        return vals, ni, nj
+    finally:
+        eccodes.codes_release(gid)
+
+
+def _hrrr_xy(lon_deg: np.ndarray, lat_deg: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    deg = math.pi / 180.0
+    lat1 = HRRR_STD_LAT * deg
+    lon0 = HRRR_LOV * deg
+    R = 6371229.0
+    n = math.sin(lat1)
+    F = math.cos(lat1) * (math.tan(math.pi / 4.0 + lat1 / 2.0) ** n) / n
+    rho0 = R * F / (math.tan(math.pi / 4.0 + lat1 / 2.0) ** n)
+    lat = lat_deg * deg
+    lon = lon_deg * deg
+    rho = R * F / (np.tan(math.pi / 4.0 + lat / 2.0) ** n)
+    theta = n * (lon - lon0)
+    x = rho * np.sin(theta)
+    y = rho0 - rho * np.cos(theta)
+    return x, y
+
+
+def _hrrr_sample(vals: np.ndarray, cols: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    r = rows.astype(np.float32)
+    c = cols.astype(np.float32)
+    valid = (r >= 0) & (r <= vals.shape[0] - 1) & (c >= 0) & (c <= vals.shape[1] - 1)
+    r0 = np.clip(np.floor(r).astype(np.int32), 0, vals.shape[0] - 2)
+    c0 = np.clip(np.floor(c).astype(np.int32), 0, vals.shape[1] - 2)
+    fr = np.clip(r - r0, 0.0, 1.0)
+    fc = np.clip(c - c0, 0.0, 1.0)
+    out = (
+        vals[r0, c0] * (1 - fr) * (1 - fc) +
+        vals[r0, c0 + 1] * (1 - fr) * fc +
+        vals[r0 + 1, c0] * fr * (1 - fc) +
+        vals[r0 + 1, c0 + 1] * fr * fc
+    )
+    out = np.where(valid, out, 0.0)
+    return out.astype(np.float32)
+
+
+def hrrr_target_grid() -> tuple[np.ndarray, np.ndarray]:
+    nx = int(round((HRRR_BOUNDS["lonMax"] - HRRR_BOUNDS["lonMin"]) / 0.03)) + 1
+    ny = int(round((HRRR_BOUNDS["latMax"] - HRRR_BOUNDS["latMin"]) / 0.03)) + 1
+    lons = np.linspace(HRRR_BOUNDS["lonMin"], HRRR_BOUNDS["lonMax"], nx)
+    lats = np.linspace(HRRR_BOUNDS["latMin"], HRRR_BOUNDS["latMax"], ny)
+    lon2d, lat2d = np.meshgrid(lons, lats)
+    # Grid indices (row south->north) in the native HRRR Lambert grid.
+    x, y = _hrrr_xy(lon2d, lat2d)
+    x0, y0 = _hrrr_xy(np.array([HRRR_LON1]), np.array([HRRR_LAT1]))
+    cols = (x - float(x0[0])) / HRRR_DX
+    rows = (y - float(y0[0])) / HRRR_DX
+    return cols, rows
+
+
+def _probe_hrrr_cycle(now: datetime) -> tuple[datetime, str] | None:
+    for back in range(0, 12):
+        cand = now - timedelta(hours=back)
+        c_date = cand.strftime("%Y%m%d")
+        c_hour = cand.strftime("%H")
+        idx_url = f"{HRRR_BUCKET}/hrrr.{c_date}/conus/hrrr.t{c_hour}z.wrfsfcf00.grib2.idx"
+        try:
+            idx = http_get_bytes(idx_url, timeout=12).decode("utf-8", errors="replace")
+        except Exception:
+            continue
+        if "TMP:2 m above ground" in idx and "MSLMA:mean sea level" in idx:
+            return cand.replace(minute=0, second=0, microsecond=0), idx_url.removesuffix(".idx")
+    return None
+
+
+def pack_hrrr_layer(
+    now: datetime,
+    existing_layer: dict[str, Any] | None,
+    out_dir: Path,
+    force: bool,
+    region: str = DEFAULT_REGION,
+) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    if region != "north-america":
+        return existing_layer, [], False
+    probed = _probe_hrrr_cycle(now)
+    if probed is None:
+        print("[hrrr] No HRRR cycle available; keeping existing")
+        return existing_layer, [], False
+    run_dt, base_url = probed
+    version = run_dt.strftime("%Y%m%d_%H")
+    if not force and existing_layer and existing_layer.get("version") == version and all(
+        f in [fr.get("stepHours") for fr in existing_layer.get("frames", [])] for f in HRRR_FHRS
+    ):
+        print(f"[hrrr] Already up to date at {version}; skipping")
+        return existing_layer, [], False
+    print(f"[hrrr] Packing {version} fhrs {HRRR_FHRS}")
+    cols, rows = hrrr_target_grid()
+    rel_dir = Path("hrrr") / version
+    rel_dir.mkdir(parents=True, exist_ok=True)
+    written_files: list[Path] = []
+    frames_meta: list[dict[str, Any]] = []
+    for fhr in HRRR_FHRS:
+        url = base_url.replace("f00.grib2", f"f{fhr:03d}.grib2")
+        try:
+            idx_text = http_get_bytes(url + ".idx", timeout=12).decode("utf-8", errors="replace")
+            ranges = locate_hrrr_idx_fields(idx_text)
+            fields: dict[str, np.ndarray] = {}
+            for key, wanted in HRRR_WANTED.items():
+                if wanted not in ranges:
+                    raise RuntimeError(f"missing {wanted}")
+                raw = http_get_bytes(url, byte_range=ranges[wanted], timeout=30)
+                vals, ni, nj = decode_grib2_raw_values(raw)
+                if ni != HRRR_NX or nj != HRRR_NY:
+                    raise RuntimeError(f"unexpected HRRR grid {ni}x{nj}")
+                fields[key] = _hrrr_sample(vals, cols, rows)
+            temp_k = fields["TMP"]
+            msl = fields["MSLMA"]
+            if float(np.mean(msl)) < 2000.0:
+                msl = msl * 100.0
+            zeros = np.zeros_like(temp_k, dtype=np.float32)
+            png_bytes = encode_gfs_3panel_png(
+                temp_k=temp_k,
+                pres_pa=msl,
+                u_ms=fields["UGRD"],
+                v_ms=fields["VGRD"],
+                refc_dbz=fields["REFC"],
+                prate_kg=fields["PRATE"],
+                pm25_ugm3=zeros,
+            )
+            rel_path = f"hrrr/{version}/f{fhr:03d}.png"
+            dst = out_dir / rel_path
+            dst.write_bytes(png_bytes)
+            written_files.append(dst)
+            valid_dt = run_dt + timedelta(hours=fhr)
+            frames_meta.append({
+                "fhr": fhr,
+                "stepHours": fhr,
+                "validUtc": iso_utc(valid_dt),
+                "file": rel_path,
+                "bytes": len(png_bytes),
+            })
+            print(f"[hrrr] Packed {rel_path} ({len(png_bytes) // 1024} KB)")
+        except Exception as exc:
+            print(f"[hrrr] Failed fhr {fhr}: {exc}")
+            continue
+    if not frames_meta:
+        return existing_layer, [], False
+    next_expected = run_dt + timedelta(hours=1, minutes=35)
+    layer_obj = {
+        "schemaVersion": 3,
+        "format": "field-png-3panel",
+        "encoding": "rgb-3panel-tp-uv-radar-pm25",
+        "source": "NOAA HRRR 3km (public domain)",
+        "version": version,
+        "runUtc": iso_utc(run_dt),
+        "publishedAt": iso_utc(now),
+        "nextExpectedAt": iso_utc(next_expected),
+        "region": region,
+        "bounds": HRRR_BOUNDS,
+        "ranges": {
+            "tempC": [T_MIN, T_MAX],
+            "pressureHpa": [P_MIN, P_MAX],
+            "uMs": [UV_MIN, UV_MAX],
+            "vMs": [UV_MIN, UV_MAX],
+            "radarDbz": [DBZ_MIN, DBZ_MAX],
+            "precipMaxMmh": PRATE_MAX,
+            "pm25MaxUgm3": PM25_MAX,
+        },
+        "frames": frames_meta,
+    }
+    return layer_obj, written_files, True
+
+
+# ---------------------------------------------------------------------------
 
 def stitch_rainviewer_frame(host: str, frame_path: str, cfg: dict[str, Any]) -> bytes | None:
     xs = range(cfg["xMin"], cfg["xMax"] + 1)
@@ -1366,7 +1585,7 @@ def _iter_manifest_frames(layer: dict[str, Any]):
 def _manifest_referenced_files(manifest: dict[str, Any]) -> set[str]:
     referenced: set[str] = set()
     layers = manifest.get("layers", {})
-    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "radar", "radarUs"):
+    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "hrrr", "radar", "radarUs"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in _iter_manifest_frames(layer):
@@ -1388,7 +1607,7 @@ def apply_asset_base(manifest: dict[str, Any], asset_base: str) -> dict[str, Any
 
     published = copy.deepcopy(manifest)
     layers = published.get("layers", {})
-    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "radar", "radarUs"):
+    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "hrrr", "radar", "radarUs"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in _iter_manifest_frames(layer):
@@ -1468,7 +1687,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="SynopticWeather unified feed packager")
     parser.add_argument(
         "--layers",
-        default="gfs,ecmwf,ecmwfmodel,radar,radarus,typhoons",
+        default="gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,typhoons",
         help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfmodel,radar,typhoons",
     )
     parser.add_argument(
@@ -1505,6 +1724,7 @@ def main() -> int:
         ("gfs", "gfs", pack_gfs_layer),
         ("ecmwf", "ecmwfTemp", pack_ecmwf_layer),
         ("ecmwfmodel", "ecmwfModel", pack_ecmwf_model_layer),
+        ("hrrr", "hrrr", pack_hrrr_layer),
         ("radar", "radar", pack_radar_layer),
         ("radarus", "radarUs", pack_radar_mrms_layer),
         ("typhoons", "typhoons", pack_typhoons_layer),
