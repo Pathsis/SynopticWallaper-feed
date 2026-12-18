@@ -1,0 +1,951 @@
+#!/usr/bin/env python3
+"""
+SynopticWeather Unified Feed Packager (GitHub Actions + R2/S3/Static CDN Prototype)
+
+Probes upstream weather sources (NOAA GFS 0.25° + GEFS PM2.5, ECMWF 0.1° 2m temp,
+RainViewer Doppler radar, CMA active typhoons), skips any layer whose upstream data
+has not changed since the last published manifest, and emits byte-compatible assets
+for the SynopticWallaper Android client alongside a unified `manifest.json`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import gzip
+import hashlib
+import io
+import json
+import math
+import os
+import struct
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import requests
+from PIL import Image
+
+try:
+    import eccodes
+except ImportError:
+    eccodes = None
+
+try:
+    import boto3
+    from botocore.config import Config as BotoConfig
+except ImportError:
+    boto3 = None
+
+# Exact East Asia domain shared with DirectNoaaGribFetcher.kt and EcmwfClient.kt
+LON_MIN = 45.0
+LON_MAX = 152.0
+LAT_MIN = 0.0
+LAT_MAX = 62.0
+
+# Exact 3-panel PNG encoding ranges shared with WeatherField.kt
+T_MIN, T_MAX = -50.0, 50.0
+P_MIN, P_MAX = 900.0, 1080.0
+UV_MIN, UV_MAX = -45.0, 45.0
+DBZ_MIN, DBZ_MAX = 0.0, 70.0
+PRATE_MAX = 50.0
+PM25_MAX = 350.0
+
+# Forecast hours packed per GFS cycle (covers 12h so clients stay live between 6h cycles)
+GFS_FHRS = [0, 3, 6, 9, 12]
+
+# Upstream endpoints
+NOAA_GFS_S3 = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
+NOAA_GEFS_S3 = "https://noaa-gefs-pds.s3.amazonaws.com"
+ECMWF_CLOUDFRONT = "https://d2zvc0wgha4k2l.cloudfront.net"
+ECMWF_S3 = "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"
+RAINVIEWER_META = "https://api.rainviewer.com/public/weather-maps.json"
+NMC_TYPHOON_LIST = "https://typhoon.nmc.cn/weatherservice/typhoon/jsons/list_default"
+NMC_TYPHOON_VIEW = "https://typhoon.nmc.cn/weatherservice/typhoon/jsons/view_"
+
+ECM1_MAGIC = 0x45434D31  # "ECM1"
+ECM1_VERSION = 1
+
+SESSION = requests.Session()
+SESSION.headers.update({"User-Agent": "SynopticWeatherFeedPacker/1.0"})
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s: str) -> datetime | None:
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def http_head_ok(url: str, timeout: int = 10) -> bool:
+    try:
+        r = SESSION.head(url, timeout=timeout, allow_redirects=True)
+        return r.status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def http_get_bytes(url: str, byte_range: tuple[int, int | None] | None = None, timeout: int = 30) -> bytes:
+    headers: dict[str, str] = {}
+    if byte_range is not None:
+        start, end = byte_range
+        headers["Range"] = f"bytes={start}-{'' if end is None else end}"
+    r = SESSION.get(url, headers=headers, timeout=timeout)
+    if byte_range is not None and r.status_code != 206:
+        raise RuntimeError(f"Expected HTTP 206 for ranged GET {url}, got {r.status_code}")
+    if byte_range is None and r.status_code != 200:
+        raise RuntimeError(f"Expected HTTP 200 for {url}, got {r.status_code}")
+    return r.content
+
+
+def load_existing_manifest(out_dir: Path, state_url: str | None) -> dict[str, Any]:
+    if state_url:
+        manifest_url = state_url.rstrip("/") + "/manifest.json"
+        try:
+            r = SESSION.get(manifest_url, timeout=15)
+            if r.status_code == 200:
+                print(f"[state] Loaded remote manifest from {manifest_url}")
+                return r.json()
+        except Exception as exc:
+            print(f"[state] Remote manifest unavailable ({exc}); checking local")
+    local_file = out_dir / "manifest.json"
+    if local_file.exists():
+        print(f"[state] Loaded local manifest from {local_file}")
+        return json.loads(local_file.read_text(encoding="utf-8"))
+    return {"schemaVersion": 1, "layers": {}}
+
+
+# ---------------------------------------------------------------------------
+# GRIB2 decoding via eccodes
+# ---------------------------------------------------------------------------
+
+def decode_grib2_message(raw: bytes) -> tuple[np.ndarray, float, float, float, float, int, int]:
+    """Decodes a single regular lat/lon GRIB2 message into a north-first 2D float32 array."""
+    if eccodes is None:
+        raise RuntimeError("eccodes Python package is required to decode GRIB2 messages")
+    gid = eccodes.codes_new_from_message(raw)
+    try:
+        ni = int(eccodes.codes_get(gid, "Ni"))
+        nj = int(eccodes.codes_get(gid, "Nj"))
+        lat1 = float(eccodes.codes_get(gid, "latitudeOfFirstGridPointInDegrees"))
+        lat2 = float(eccodes.codes_get(gid, "latitudeOfLastGridPointInDegrees"))
+        lon1 = float(eccodes.codes_get(gid, "longitudeOfFirstGridPointInDegrees"))
+        di = float(eccodes.codes_get(gid, "iDirectionIncrementInDegrees"))
+        dj = float(eccodes.codes_get(gid, "jDirectionIncrementInDegrees"))
+        vals = eccodes.codes_get_values(gid).astype(np.float32).reshape((nj, ni))
+        if lat1 < lat2:
+            vals = vals[::-1, :]
+        north_lat = max(lat1, lat2)
+        return vals, north_lat, lon1, di, dj, ni, nj
+    finally:
+        eccodes.codes_release(gid)
+
+
+def crop_domain(vals: np.ndarray, north_lat: float, lon1: float, di: float, dj: float) -> np.ndarray:
+    """Crops a north-first global lat/lon grid to [LON_MIN..LON_MAX, LAT_MIN..LAT_MAX]."""
+    nx = int(round((LON_MAX - LON_MIN) / di)) + 1
+    ny = int(round((LAT_MAX - LAT_MIN) / dj)) + 1
+    col0 = int(round(((LON_MIN - lon1 + 360.0) % 360.0) / di))
+    row0 = int(round((north_lat - LAT_MAX) / dj))
+    if row0 < 0 or col0 < 0 or row0 + ny > vals.shape[0] or col0 + nx > vals.shape[1]:
+        raise RuntimeError(f"Grid {vals.shape} does not cover domain (row0={row0}, col0={col0}, ny={ny}, nx={nx})")
+    return vals[row0 : row0 + ny, col0 : col0 + nx]
+
+
+# ---------------------------------------------------------------------------
+# Layer 1: NOAA GFS 0.25° + GEFS-Aerosols PM2.5
+# ---------------------------------------------------------------------------
+
+def gfs_s3_key(c_date: str, c_hour: str, fhr: int) -> str:
+    return f"gfs.{c_date}/{c_hour}/atmos/gfs.t{c_hour}z.pgrb2.0p25.f{fhr:03d}"
+
+
+def gefs_chem_s3_key(c_date: str, c_hour: str, fhr: int) -> str:
+    return f"gefs.{c_date}/{c_hour}/chem/pgrb2ap25/gefs.chem.t{c_hour}z.a2d_0p25.f{fhr:03d}.grib2"
+
+
+def locate_noaa_idx_fields(idx_text: str, wanted: set[str], total_aerosol_only: bool) -> dict[str, tuple[int, int | None]]:
+    lines = [ln for ln in idx_text.splitlines() if ln.strip()]
+    found: dict[str, tuple[int, int | None]] = {}
+    for i, line in enumerate(lines):
+        parts = line.split(":")
+        if len(parts) < 6:
+            continue
+        try:
+            start = int(parts[1])
+        except ValueError:
+            continue
+        var, level, fcst = parts[3], parts[4], parts[5]
+        key = f"{var}:{level}"
+        if key not in wanted or key in found:
+            continue
+        if var == "PRATE" and "-" in fcst:
+            continue
+        if total_aerosol_only and "aerosol=Total aerosol" not in parts[6:]:
+            continue
+        next_start = None
+        if i + 1 < len(lines):
+            np_parts = lines[i + 1].split(":")
+            if len(np_parts) > 1 and np_parts[1].isdigit():
+                next_start = int(np_parts[1]) - 1
+        found[key] = (start, next_start)
+    missing = wanted - set(found.keys())
+    if missing:
+        raise RuntimeError(f"NOAA .idx missing fields: {sorted(missing)}")
+    return found
+
+
+def probe_latest_gfs_cycle(now: datetime) -> tuple[datetime, str, str] | None:
+    """Finds the newest 6-hourly GFS cycle whose f000..f012 .idx files are all published."""
+    base_hour = (now.hour // 6) * 6
+    base_dt = now.replace(hour=base_hour, minute=0, second=0, microsecond=0)
+    for back_h in (0, 6, 12, 18, 24):
+        cand = base_dt - timedelta(hours=back_h)
+        c_date = cand.strftime("%Y%m%d")
+        c_hour = cand.strftime("%H")
+        # Checking the furthest fhr first quickly confirms the full 0..12h window is published.
+        furthest_url = f"{NOAA_GFS_S3}/{gfs_s3_key(c_date, c_hour, GFS_FHRS[-1])}.idx"
+        if http_head_ok(furthest_url):
+            f0_url = f"{NOAA_GFS_S3}/{gfs_s3_key(c_date, c_hour, GFS_FHRS[0])}.idx"
+            if http_head_ok(f0_url):
+                return cand, c_date, c_hour
+    return None
+
+
+def fetch_gefs_pm25_slice(target_dt: datetime) -> np.ndarray | None:
+    chem_hour = 12 if target_dt.hour >= 12 else 0
+    chem_base = target_dt.replace(hour=chem_hour, minute=0, second=0, microsecond=0)
+    for back_h in (0, 12, 24):
+        cand = chem_base - timedelta(hours=back_h)
+        diff_h = int(round((target_dt - cand).total_seconds() / 3600.0))
+        if not (0 <= diff_h <= 120):
+            continue
+        cfhr = ((diff_h + 1) // 3) * 3
+        key = gefs_chem_s3_key(cand.strftime("%Y%m%d"), cand.strftime("%H"), cfhr)
+        base_url = f"{NOAA_GEFS_S3}/{key}"
+        if not http_head_ok(base_url + ".idx"):
+            continue
+        try:
+            idx_text = http_get_bytes(base_url + ".idx", timeout=15).decode("utf-8", errors="replace")
+            ranges = locate_noaa_idx_fields(idx_text, {"PMTF:surface"}, total_aerosol_only=True)
+            raw = http_get_bytes(base_url, byte_range=ranges["PMTF:surface"], timeout=30)
+            vals, north_lat, lon1, di, dj, _, _ = decode_grib2_message(raw)
+            return crop_domain(vals, north_lat, lon1, di, dj)
+        except Exception as exc:
+            print(f"[gfs] GEFS PM2.5 fetch failed for {key}: {exc}")
+    return None
+
+
+def encode_u16(arr: np.ndarray, vmin: float, vmax: float) -> np.ndarray:
+    norm = np.clip((arr - vmin) / (vmax - vmin), 0.0, 1.0)
+    return np.rint(norm * 65535.0).astype(np.uint16)
+
+
+def encode_u8(arr: np.ndarray, vmin: float, vmax: float) -> np.ndarray:
+    norm = np.clip((arr - vmin) / (vmax - vmin), 0.0, 1.0)
+    return np.rint(norm * 255.0).astype(np.uint8)
+
+
+def encode_gfs_3panel_png(
+    temp_k: np.ndarray,
+    pres_pa: np.ndarray,
+    u_ms: np.ndarray,
+    v_ms: np.ndarray,
+    refc_dbz: np.ndarray,
+    prate_kg: np.ndarray,
+    pm25_ugm3: np.ndarray,
+) -> bytes:
+    """Encodes the exact 3-panel opaque RGB PNG decoded by WeatherField.kt."""
+    h, w = temp_k.shape
+    t16 = encode_u16(temp_k - 273.15, T_MIN, T_MAX)
+    p16 = encode_u16(pres_pa / 100.0, P_MIN, P_MAX)
+    u8 = encode_u8(u_ms, UV_MIN, UV_MAX)
+    v8 = encode_u8(v_ms, UV_MIN, UV_MAX)
+    dbz8 = encode_u8(refc_dbz, DBZ_MIN, DBZ_MAX)
+    pr_mmh = np.clip(prate_kg * 3600.0, 0.0, PRATE_MAX)
+    pr8 = np.rint((np.log1p(pr_mmh) / math.log1p(PRATE_MAX)) * 255.0).astype(np.uint8)
+    pm_clamped = np.clip(pm25_ugm3, 0.0, PM25_MAX)
+    pm8 = np.rint((np.log1p(pm_clamped) / math.log1p(PM25_MAX)) * 255.0).astype(np.uint8)
+
+    img = np.empty((3 * h, w, 3), dtype=np.uint8)
+    # Panel 0: Temp_hi, Temp_lo, U_u8
+    img[0:h, :, 0] = (t16 >> 8).astype(np.uint8)
+    img[0:h, :, 1] = (t16 & 0xFF).astype(np.uint8)
+    img[0:h, :, 2] = u8
+    # Panel 1: Pres_hi, Pres_lo, V_u8
+    img[h : 2 * h, :, 0] = (p16 >> 8).astype(np.uint8)
+    img[h : 2 * h, :, 1] = (p16 & 0xFF).astype(np.uint8)
+    img[h : 2 * h, :, 2] = v8
+    # Panel 2: Radar_dBZ, Prate_log, PM25_log
+    img[2 * h : 3 * h, :, 0] = dbz8
+    img[2 * h : 3 * h, :, 1] = pr8
+    img[2 * h : 3 * h, :, 2] = pm8
+
+    buf = io.BytesIO()
+    Image.fromarray(img, mode="RGB").save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def pack_gfs_layer(
+    now: datetime,
+    existing_layer: dict[str, Any] | None,
+    out_dir: Path,
+    force: bool,
+) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    picked = probe_latest_gfs_cycle(now)
+    if picked is None:
+        print("[gfs] No published NOAA GFS cycle found; keeping existing")
+        return existing_layer, [], False
+
+    cycle_dt, c_date, c_hour = picked
+    version = f"{c_date}_{c_hour}Z"
+    next_expected = cycle_dt + timedelta(hours=10, minutes=15)
+
+    if not force and existing_layer and existing_layer.get("version") == version:
+        print(f"[gfs] Already up to date at {version}; skipping download")
+        return existing_layer, [], False
+
+    print(f"[gfs] New cycle detected: {version} -> packing fhrs {GFS_FHRS}")
+    wanted = {
+        "PRMSL:mean sea level",
+        "REFC:entire atmosphere",
+        "TMP:2 m above ground",
+        "UGRD:10 m above ground",
+        "VGRD:10 m above ground",
+        "PRATE:surface",
+    }
+
+    written_files: list[Path] = []
+    frames_meta: list[dict[str, Any]] = []
+    rel_dir = Path("gfs") / version
+    (out_dir / rel_dir).mkdir(parents=True, exist_ok=True)
+
+    for fhr in GFS_FHRS:
+        key = gfs_s3_key(c_date, c_hour, fhr)
+        base_url = f"{NOAA_GFS_S3}/{key}"
+        idx_text = http_get_bytes(base_url + ".idx", timeout=15).decode("utf-8", errors="replace")
+        ranges = locate_noaa_idx_fields(idx_text, wanted, total_aerosol_only=False)
+
+        fields: dict[str, np.ndarray] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            futs = {
+                pool.submit(http_get_bytes, base_url, byte_range, 30): field_key
+                for field_key, byte_range in ranges.items()
+            }
+            for fut in concurrent.futures.as_completed(futs):
+                field_key = futs[fut]
+                raw = fut.result()
+                vals, north_lat, lon1, di, dj, _, _ = decode_grib2_message(raw)
+                fields[field_key] = crop_domain(vals, north_lat, lon1, di, dj)
+
+        valid_dt = cycle_dt + timedelta(hours=fhr)
+        pm25 = fetch_gefs_pm25_slice(valid_dt)
+        if pm25 is None or pm25.shape != fields["TMP:2 m above ground"].shape:
+            pm25 = np.zeros_like(fields["TMP:2 m above ground"], dtype=np.float32)
+
+        png_bytes = encode_gfs_3panel_png(
+            temp_k=fields["TMP:2 m above ground"],
+            pres_pa=fields["PRMSL:mean sea level"],
+            u_ms=fields["UGRD:10 m above ground"],
+            v_ms=fields["VGRD:10 m above ground"],
+            refc_dbz=fields["REFC:entire atmosphere"],
+            prate_kg=fields["PRATE:surface"],
+            pm25_ugm3=pm25,
+        )
+        rel_path = f"gfs/{version}/f{fhr:03d}.png"
+        dst = out_dir / rel_path
+        dst.write_bytes(png_bytes)
+        written_files.append(dst)
+        frames_meta.append({
+            "fhr": fhr,
+            "validUtc": iso_utc(valid_dt),
+            "file": rel_path,
+            "bytes": len(png_bytes),
+        })
+        print(f"[gfs] Packed {rel_path} ({len(png_bytes) // 1024} KB)")
+
+    layer_obj = {
+        "schemaVersion": 3,
+        "encoding": "rgb-3panel-tp-uv-radar-pm25",
+        "source": "NOAA GFS 0.25deg",
+        "version": version,
+        "cycleUtc": iso_utc(cycle_dt),
+        "publishedAt": iso_utc(now),
+        "nextExpectedAt": iso_utc(next_expected),
+        "bounds": {"lonMin": LON_MIN, "lonMax": LON_MAX, "latMin": LAT_MIN, "latMax": LAT_MAX},
+        "ranges": {
+            "tempC": [T_MIN, T_MAX],
+            "pressureHpa": [P_MIN, P_MAX],
+            "uMs": [UV_MIN, UV_MAX],
+            "vMs": [UV_MIN, UV_MAX],
+            "radarDbz": [DBZ_MIN, DBZ_MAX],
+            "precipMaxMmh": PRATE_MAX,
+            "pm25MaxUgm3": PM25_MAX,
+        },
+        "frames": frames_meta,
+    }
+
+    # Backward-compatible gfs_latest.json for existing custom feed clients
+    legacy_meta = dict(layer_obj)
+    legacy_path = out_dir / "gfs_latest.json"
+    legacy_path.write_text(json.dumps(legacy_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    written_files.append(legacy_path)
+    return layer_obj, written_files, True
+
+
+# ---------------------------------------------------------------------------
+# Layer 2: ECMWF 0.1° 2m Temperature (ECM1 binary, gzipped)
+# ---------------------------------------------------------------------------
+
+def ecmwf_bundle_path(run_dt: datetime, step_h: int) -> str:
+    d = run_dt.strftime("%Y%m%d")
+    h = run_dt.strftime("%H")
+    return f"{d}/{h}z/ifs/0p1/oper/{d}{h}0000-{step_h}h-oper-fc-sfc"
+
+
+def fetch_ecmwf_with_fallback(bundle_rel: str, byte_range: tuple[int, int] | None = None) -> bytes | None:
+    for base in (ECMWF_CLOUDFRONT, ECMWF_S3):
+        url = f"{base}/{bundle_rel}"
+        try:
+            r = SESSION.get(
+                url,
+                headers={"Range": f"bytes={byte_range[0]}-{byte_range[0] + byte_range[1] - 1}"} if byte_range else {},
+                timeout=60,
+            )
+            if r.status_code in (403, 404, 410):
+                return None
+            if (byte_range is not None and r.status_code == 206) or (byte_range is None and r.status_code == 200):
+                return r.content
+        except requests.RequestException:
+            continue
+    return None
+
+
+def locate_ecmwf_2t(index_text: str) -> tuple[int, int] | None:
+    for line in index_text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if entry.get("param") == "2t" and entry.get("levtype") == "sfc" and entry.get("type") == "fc":
+            return int(entry["_offset"]), int(entry["_length"])
+    return None
+
+
+def encode_ecm1_gz(temp_c_north_first: np.ndarray, run_dt: datetime, step_h: int) -> bytes:
+    """Encodes the exact ECM1 big-endian binary expected by EcmwfTemperature.loadCached(), gzipped."""
+    # EcmwfTemperature stores rows south-to-north
+    south_first = np.ascontiguousarray(temp_c_north_first[::-1, :], dtype=">f4")
+    ny, nx = south_first.shape
+    run_ms = int(run_dt.timestamp() * 1000)
+    header = struct.pack(
+        ">IIII dddd qI",
+        ECM1_MAGIC,
+        ECM1_VERSION,
+        nx,
+        ny,
+        LON_MIN,
+        LON_MAX,
+        LAT_MIN,
+        LAT_MAX,
+        run_ms,
+        step_h,
+    )
+    return gzip.compress(header + south_first.tobytes(), compresslevel=6)
+
+
+def pack_ecmwf_layer(
+    now: datetime,
+    existing_layer: dict[str, Any] | None,
+    out_dir: Path,
+    force: bool,
+) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    base_hour = (now.hour // 6) * 6
+    newest_run = now.replace(hour=base_hour, minute=0, second=0, microsecond=0)
+    elapsed_h = (now - newest_run).total_seconds() / 3600.0
+    step_now = int(round(elapsed_h / 3.0) * 3)
+
+    found_run: datetime | None = None
+    found_base_step = 0
+    for back in range(7):
+        cand_run = newest_run - timedelta(hours=back * 6)
+        cand_step = min(144, max(0, step_now + back * 6))
+        bundle = ecmwf_bundle_path(cand_run, cand_step)
+        idx_bytes = fetch_ecmwf_with_fallback(f"{bundle}.index")
+        if idx_bytes is not None:
+            found_run = cand_run
+            found_base_step = cand_step
+            break
+
+    if found_run is None:
+        print("[ecmwf] No published ECMWF 0.1° run found; keeping existing")
+        return existing_layer, [], False
+
+    version = f"{found_run.strftime('%Y%m%d_%H')}Z"
+    steps_to_pack = [s for s in (found_base_step, found_base_step + 3, found_base_step + 6) if s <= 144]
+    existing_steps = [f.get("stepHours") for f in (existing_layer or {}).get("frames", [])]
+
+    if not force and existing_layer and existing_layer.get("version") == version and all(s in existing_steps for s in steps_to_pack):
+        print(f"[ecmwf] Already up to date at {version} (steps {steps_to_pack}); skipping download")
+        return existing_layer, [], False
+
+    print(f"[ecmwf] New run/steps detected: {version} steps={steps_to_pack}")
+    rel_dir = Path("ecmwf") / version
+    (out_dir / rel_dir).mkdir(parents=True, exist_ok=True)
+    written_files: list[Path] = []
+    frames_meta: list[dict[str, Any]] = []
+
+    for step_h in steps_to_pack:
+        bundle = ecmwf_bundle_path(found_run, step_h)
+        idx_bytes = fetch_ecmwf_with_fallback(f"{bundle}.index")
+        if idx_bytes is None:
+            continue
+        located = locate_ecmwf_2t(idx_bytes.decode("utf-8", errors="replace"))
+        if located is None:
+            continue
+        grib_bytes = fetch_ecmwf_with_fallback(f"{bundle}.grib2", byte_range=located)
+        if grib_bytes is None:
+            continue
+        vals_k, north_lat, lon1, di, dj, _, _ = decode_grib2_message(grib_bytes)
+        cropped_c = crop_domain(vals_k, north_lat, lon1, di, dj) - 273.15
+        gz_bytes = encode_ecm1_gz(cropped_c, found_run, step_h)
+        rel_path = f"ecmwf/{version}/step_{step_h:03d}.bin.gz"
+        dst = out_dir / rel_path
+        dst.write_bytes(gz_bytes)
+        written_files.append(dst)
+        valid_dt = found_run + timedelta(hours=step_h)
+        frames_meta.append({
+            "stepHours": step_h,
+            "validUtc": iso_utc(valid_dt),
+            "file": rel_path,
+            "bytes": len(gz_bytes),
+        })
+        print(f"[ecmwf] Packed {rel_path} ({len(gz_bytes) // 1024} KB)")
+
+    if not frames_meta:
+        return existing_layer, [], False
+
+    next_expected = found_run + timedelta(hours=14, minutes=30)
+    layer_obj = {
+        "format": "ecm1-gzip",
+        "version": version,
+        "runUtc": iso_utc(found_run),
+        "publishedAt": iso_utc(now),
+        "nextExpectedAt": iso_utc(next_expected),
+        "bounds": {"lonMin": LON_MIN, "lonMax": LON_MAX, "latMin": LAT_MIN, "latMax": LAT_MAX},
+        "frames": frames_meta,
+    }
+    return layer_obj, written_files, True
+
+
+# ---------------------------------------------------------------------------
+# Layer 3: RainViewer Doppler Radar (12-tile stitched 2048x1536 PNG)
+# ---------------------------------------------------------------------------
+
+def stitch_rainviewer_frame(host: str, frame_path: str) -> bytes | None:
+    tiles_xy = [(col, row, 11 + col, 5 + row) for row in range(3) for col in range(4)]
+
+    def fetch_tile(item: tuple[int, int, int, int]) -> tuple[int, int, bytes | None]:
+        col, row, tx, ty = item
+        url = f"{host}{frame_path}/512/4/{tx}/{ty}/2/0_0.png"
+        try:
+            return col, row, http_get_bytes(url, timeout=12)
+        except Exception:
+            return col, row, None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(fetch_tile, tiles_xy))
+
+    if any(b is None for _, _, b in results):
+        return None
+
+    canvas = Image.new("RGBA", (4 * 512, 3 * 512), (0, 0, 0, 0))
+    for col, row, raw in results:
+        assert raw is not None
+        tile = Image.open(io.BytesIO(raw)).convert("RGBA")
+        canvas.paste(tile, (col * 512, row * 512))
+
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def pack_radar_layer(
+    now: datetime,
+    existing_layer: dict[str, Any] | None,
+    out_dir: Path,
+    force: bool,
+) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    meta = json.loads(http_get_bytes(RAINVIEWER_META, timeout=12).decode("utf-8"))
+    host = meta["host"]
+    past = meta.get("radar", {}).get("past", [])
+    if not past:
+        print("[radar] RainViewer returned empty past list; keeping existing")
+        return existing_layer, [], False
+
+    recent = past[-4:]
+    latest_time = int(recent[-1]["time"])
+    version = str(latest_time)
+
+    if not force and existing_layer and existing_layer.get("version") == version:
+        print(f"[radar] Already up to date at {version}; skipping tile stitching")
+        return existing_layer, [], False
+
+    existing_by_time = {
+        int(f["time"]): f for f in (existing_layer or {}).get("frames", []) if "time" in f
+    }
+
+    (out_dir / "radar").mkdir(parents=True, exist_ok=True)
+    written_files: list[Path] = []
+    frames_meta: list[dict[str, Any]] = []
+
+    for item in recent:
+        ts = int(item["time"])
+        rel_path = f"radar/{ts}.png"
+        if not force and ts in existing_by_time:
+            frames_meta.append(existing_by_time[ts])
+            continue
+        png_bytes = stitch_rainviewer_frame(host, item["path"])
+        if png_bytes is None:
+            print(f"[radar] Incomplete tile batch for {ts}; skipping frame")
+            continue
+        dst = out_dir / rel_path
+        dst.write_bytes(png_bytes)
+        written_files.append(dst)
+        frames_meta.append({
+            "time": ts,
+            "validUtc": iso_utc(datetime.fromtimestamp(ts, tz=timezone.utc)),
+            "file": rel_path,
+            "bytes": len(png_bytes),
+        })
+        print(f"[radar] Stitched {rel_path} ({len(png_bytes) // 1024} KB)")
+
+    if not frames_meta:
+        return existing_layer, [], False
+
+    next_expected = datetime.fromtimestamp(latest_time, tz=timezone.utc) + timedelta(minutes=12)
+    layer_obj = {
+        "version": str(frames_meta[-1]["time"]),
+        "publishedAt": iso_utc(now),
+        "nextExpectedAt": iso_utc(next_expected),
+        "bounds": {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.7765736},
+        "frames": frames_meta,
+    }
+    return layer_obj, written_files, True
+
+
+# ---------------------------------------------------------------------------
+# Layer 4: CMA Active Typhoon Tracks
+# ---------------------------------------------------------------------------
+
+def unwrap_jsonp(raw: str) -> dict[str, Any]:
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("Invalid NMC JSONP payload")
+    return json.loads(raw[start : end + 1])
+
+
+def parse_nmc_view(raw_text: str) -> dict[str, Any] | None:
+    obj = unwrap_jsonp(raw_text)
+    ty = obj.get("typhoon")
+    if not isinstance(ty, list) or len(ty) < 9:
+        return None
+    pts_arr = ty[8] or []
+    if not pts_arr:
+        return None
+
+    past = []
+    last_rad7 = 200
+    last_rad10 = 70
+    last_forecast = []
+
+    for pt in pts_arr:
+        if not isinstance(pt, list) or len(pt) < 8:
+            continue
+        try:
+            lon = float(pt[4])
+            lat = float(pt[5])
+        except (TypeError, ValueError):
+            continue
+        intensity = str(pt[3] or "TS")
+        pressure = int(pt[6] or 995)
+        wind = int(pt[7] or 20)
+        past.append({"lon": lon, "lat": lat, "p": pressure, "w": wind, "i": intensity, "h": 0})
+
+        if len(pt) > 10 and isinstance(pt[10], list):
+            for ring in pt[10]:
+                if isinstance(ring, list) and len(ring) >= 5:
+                    tag = str(ring[0] or "")
+                    avg_km = sum(int(ring[k] or 0) for k in range(1, 5)) // 4
+                    if avg_km > 0:
+                        if tag.startswith("30"):
+                            last_rad7 = avg_km
+                        elif tag.startswith("50"):
+                            last_rad10 = avg_km
+
+        if len(pt) > 11 and isinstance(pt[11], dict):
+            babj = pt[11].get("BABJ")
+            if not babj and pt[11]:
+                babj = next(iter(pt[11].values()))
+            if isinstance(babj, list) and babj:
+                fc_list = []
+                for fp in babj:
+                    if not isinstance(fp, list) or len(fp) < 8:
+                        continue
+                    try:
+                        lead_h = int(fp[0])
+                        flon = float(fp[2])
+                        flat = float(fp[3])
+                    except (TypeError, ValueError):
+                        continue
+                    if lead_h <= 0:
+                        continue
+                    fc_list.append({
+                        "lon": flon,
+                        "lat": flat,
+                        "p": int(fp[4] or pressure),
+                        "w": int(fp[5] or wind),
+                        "i": str(fp[7] or intensity),
+                        "h": lead_h,
+                    })
+                if fc_list:
+                    last_forecast = sorted(fc_list, key=lambda x: x["h"])
+
+    if not past:
+        return None
+    latest = past[-1]
+    return {
+        "id": str(ty[0] or ""),
+        "enName": str(ty[1] or "").strip(),
+        "cnName": str(ty[2] or "").strip(),
+        "code": str(ty[3] or "").strip(),
+        "isActive": True,
+        "currentLon": latest["lon"],
+        "currentLat": latest["lat"],
+        "pressureHpa": latest["p"],
+        "windMs": latest["w"],
+        "intensity": latest["i"],
+        "windRadius7Km": last_rad7,
+        "windRadius10Km": last_rad10,
+        "isSyntheticGfs": False,
+        "pastPoints": past,
+        "forecastPoints": last_forecast,
+    }
+
+
+def pack_typhoons_layer(
+    now: datetime,
+    existing_layer: dict[str, Any] | None,
+    out_dir: Path,
+    force: bool,
+) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    list_raw = http_get_bytes(NMC_TYPHOON_LIST, timeout=12).decode("utf-8", errors="replace")
+    ty_list = unwrap_jsonp(list_raw).get("typhoonList", [])
+    active_ids = [
+        str(item[0]).strip()
+        for item in ty_list
+        if isinstance(item, list) and len(item) > 7 and str(item[7]).lower() == "start" and str(item[0]).strip()
+    ][:4]
+
+    tracks = []
+    for tid in active_ids:
+        try:
+            view_raw = http_get_bytes(f"{NMC_TYPHOON_VIEW}{tid}", timeout=12).decode("utf-8", errors="replace")
+            parsed = parse_nmc_view(view_raw)
+            if parsed:
+                tracks.append(parsed)
+        except Exception as exc:
+            print(f"[typhoons] Failed fetching track {tid}: {exc}")
+
+    payload = json.dumps(tracks, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()[:12]
+
+    if not force and existing_layer and existing_layer.get("version") == digest:
+        print(f"[typhoons] Unchanged (active={len(tracks)}, hash={digest}); skipping upload")
+        return existing_layer, [], False
+
+    (out_dir / "typhoons").mkdir(parents=True, exist_ok=True)
+    rel_path = f"typhoons/{digest}.json"
+    dst = out_dir / rel_path
+    dst.write_bytes(payload)
+    next_expected = now + timedelta(minutes=30 if tracks else 180)
+    layer_obj = {
+        "version": digest,
+        "activeCount": len(tracks),
+        "publishedAt": iso_utc(now),
+        "nextExpectedAt": iso_utc(next_expected),
+        "file": rel_path,
+    }
+    print(f"[typhoons] Packed {rel_path} (active={len(tracks)})")
+    return layer_obj, [dst], True
+
+
+# ---------------------------------------------------------------------------
+# Upload to S3 / Cloudflare R2
+# ---------------------------------------------------------------------------
+
+def upload_to_r2(out_dir: Path, files: list[Path]) -> None:
+    endpoint = os.environ.get("R2_ENDPOINT", "").strip()
+    bucket = os.environ.get("R2_BUCKET", "").strip()
+    access_key = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
+    secret_key = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
+    if not (endpoint and bucket and access_key and secret_key):
+        print("[upload] R2 credentials not set; skipping remote upload (files kept in out-dir)")
+        return
+    if boto3 is None:
+        raise RuntimeError("boto3 is required for R2 upload")
+
+    client = boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        region_name="auto",
+        config=BotoConfig(signature_version="s3v4"),
+    )
+
+    # Upload immutable versioned assets first, then manifest.json / gfs_latest.json last (atomic flip)
+    def sort_key(p: Path) -> int:
+        return 1 if p.name in ("manifest.json", "gfs_latest.json") else 0
+
+    for file_path in sorted(files, key=sort_key):
+        rel_key = file_path.relative_to(out_dir).as_posix()
+        is_manifest = file_path.name in ("manifest.json", "gfs_latest.json")
+        if file_path.suffix == ".json":
+            content_type = "application/json; charset=utf-8"
+        elif file_path.suffix == ".png":
+            content_type = "image/png"
+        elif file_path.suffix == ".gz":
+            content_type = "application/gzip"
+        else:
+            content_type = "application/octet-stream"
+
+        cache_control = "public, max-age=60" if is_manifest else "public, max-age=604800, immutable"
+        client.upload_file(
+            str(file_path),
+            bucket,
+            rel_key,
+            ExtraArgs={"ContentType": content_type, "CacheControl": cache_control},
+        )
+        print(f"[upload] s3://{bucket}/{rel_key} ({cache_control})")
+
+
+def prune_unreferenced_files(out_dir: Path, manifest: dict[str, Any]) -> None:
+    """Deletes stale cycle/radar files not referenced by the active manifest (keeps feed-data compact)."""
+    keep: set[str] = {"manifest.json", "gfs_latest.json"}
+    layers = manifest.get("layers", {})
+    for key in ("gfs", "ecmwfTemp", "radar"):
+        layer = layers.get(key)
+        if isinstance(layer, dict):
+            for frame in layer.get("frames", []):
+                if isinstance(frame, dict) and frame.get("file"):
+                    keep.add(str(frame["file"]))
+    typhoons = layers.get("typhoons")
+    if isinstance(typhoons, dict) and typhoons.get("file"):
+        keep.add(str(typhoons["file"]))
+
+    removed = 0
+    for path in list(out_dir.rglob("*")):
+        if path.is_dir() or ".git" in path.parts:
+            continue
+        rel = path.relative_to(out_dir).as_posix()
+        if rel not in keep:
+            path.unlink(missing_ok=True)
+            removed += 1
+    for d in sorted((p for p in out_dir.rglob("*") if p.is_dir() and ".git" not in p.parts), reverse=True):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+    if removed:
+        print(f"[prune] Removed {removed} stale file(s)")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="SynopticWeather unified feed packager")
+    parser.add_argument(
+        "--layers",
+        default="gfs,ecmwf,radar,typhoons",
+        help="Comma-separated layers to check/pack: gfs,ecmwf,radar,typhoons",
+    )
+    parser.add_argument("--out-dir", default="dist", help="Local output directory")
+    parser.add_argument(
+        "--state-url",
+        default=os.environ.get("FEED_PUBLIC_BASE_URL", ""),
+        help="Public base URL to fetch existing manifest.json for freshness comparison",
+    )
+    parser.add_argument("--force", action="store_true", help="Repack even if version matches existing manifest")
+    parser.add_argument("--upload", action="store_true", help="Upload changed files to R2/S3 if credentials are set")
+    parser.add_argument("--prune", action="store_true", help="Remove stale files from out-dir not in manifest")
+    args = parser.parse_args()
+
+    out_dir = Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    requested = {x.strip().lower() for x in args.layers.split(",") if x.strip()}
+    now = utc_now()
+
+    manifest = load_existing_manifest(out_dir, args.state_url.strip() or None)
+    layers = manifest.setdefault("layers", {})
+    changed_files: list[Path] = []
+    any_changed = False
+
+    runners = [
+        ("gfs", "gfs", pack_gfs_layer),
+        ("ecmwf", "ecmwfTemp", pack_ecmwf_layer),
+        ("radar", "radar", pack_radar_layer),
+        ("typhoons", "typhoons", pack_typhoons_layer),
+    ]
+
+    for cli_name, manifest_key, fn in runners:
+        if cli_name not in requested:
+            continue
+        try:
+            updated_layer, files, changed = fn(now, layers.get(manifest_key), out_dir, args.force)
+            if updated_layer is not None:
+                layers[manifest_key] = updated_layer
+            if changed:
+                any_changed = True
+                changed_files.extend(files)
+        except Exception as exc:
+            print(f"[{cli_name}] ERROR: {exc}", file=sys.stderr)
+
+    marker = out_dir.parent / ".feed_changed"
+    marker.unlink(missing_ok=True)
+
+    if any_changed or not (out_dir / "manifest.json").exists():
+        manifest["schemaVersion"] = 1
+        manifest["generatedAt"] = iso_utc(now)
+        manifest_path = out_dir / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        changed_files.append(manifest_path)
+        if args.prune:
+            prune_unreferenced_files(out_dir, manifest)
+        marker.write_text("1", encoding="utf-8")
+        print(f"[manifest] Updated {manifest_path} ({len(changed_files)} file(s) staged)")
+        if args.upload:
+            upload_to_r2(out_dir, changed_files)
+    else:
+        print("[manifest] No upstream layer changed; zero files written or uploaded.")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

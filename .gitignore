@@ -1,0 +1,7 @@
+# Pipeline output and Git state of the squashed feed-data branch
+feed-dist/
+.feed_changed
+
+# Python
+__pycache__/
+*.pyc

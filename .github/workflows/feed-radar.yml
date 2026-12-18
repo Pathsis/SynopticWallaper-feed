@@ -1,0 +1,83 @@
+name: Pack Doppler Radar (RainViewer)
+
+on:
+  schedule:
+    # RainViewer publishes new composite frames roughly every 10 minutes.
+    # The script checks the latest timestamp first and skips stitching when unchanged.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force re-stitch latest 4 frames"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: synoptic-feed-publish
+  cancel-in-progress: false
+
+jobs:
+  pack-radar:
+    runs-on: ubuntu-latest
+    env:
+      # Referenced through env in step conditions: the secrets context is not available in `if`
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Load existing feed-data branch (zero-config prototype mode)
+        if: env.R2_BUCKET == ''
+        run: |
+          mkdir -p feed-dist
+          if git ls-remote --exit-code --heads origin feed-data >/dev/null 2>&1; then
+            git fetch --depth=1 origin +refs/heads/feed-data:refs/remotes/origin/feed-data
+            git archive refs/remotes/origin/feed-data | tar -x -C feed-dist
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install lightweight dependencies
+        run: pip install "numpy>=1.26,<3" "Pillow>=10.0" "requests>=2.31" "boto3>=1.34"
+
+      - name: Probe and stitch new radar frame
+        env:
+          FEED_PUBLIC_BASE_URL: ${{ secrets.FEED_PUBLIC_BASE_URL }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          FORCE_FLAG=""
+          if [ "${{ inputs.force }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          python3 feed-pipeline/pack_feed.py \
+            --layers radar \
+            --out-dir feed-dist \
+            --prune \
+            --upload \
+            $FORCE_FLAG
+
+      - name: Publish squashed feed-data branch (when R2 is not configured)
+        if: env.R2_BUCKET == ''
+        run: |
+          if [ ! -f .feed_changed ]; then
+            echo "No changes to publish."
+            exit 0
+          fi
+          cd feed-dist
+          git init -b feed-data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(feed): update radar $(date -u +%Y-%m-%dT%H:%MZ)"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push --force origin feed-data
