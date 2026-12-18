@@ -81,3 +81,13 @@ jobs:
           git commit -m "chore(feed): update radar $(date -u +%Y-%m-%dT%H:%MZ)"
           git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
           git push --force origin feed-data
+
+      - name: Purge the jsDelivr cache of the mutable manifests
+        if: env.R2_BUCKET == ''
+        run: |
+          if [ -f .feed_changed ]; then
+            for file in manifest.json gfs_latest.json; do
+              curl -s -m 20 "https://purge.jsdelivr.net/gh/${{ github.repository }}@feed-data/$file" >/dev/null || true
+            done
+            echo "jsDelivr cache purge requested for manifest.json and gfs_latest.json"
+          fi
