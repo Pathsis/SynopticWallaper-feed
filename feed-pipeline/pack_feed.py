@@ -586,7 +586,7 @@ def fetch_ecmwf_with_fallback(bundle_rel: str, byte_range: tuple[int, int] | Non
     return None
 
 
-def locate_ecmwf_2t(index_text: str) -> tuple[int, int] | None:
+def locate_ecmwf_field(index_text: str, param: str) -> tuple[int, int] | None:
     for line in index_text.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -595,9 +595,13 @@ def locate_ecmwf_2t(index_text: str) -> tuple[int, int] | None:
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if entry.get("param") == "2t" and entry.get("levtype") == "sfc" and entry.get("type") == "fc":
+        if entry.get("param") == param and entry.get("levtype") == "sfc" and entry.get("type") == "fc":
             return int(entry["_offset"]), int(entry["_length"])
     return None
+
+
+def locate_ecmwf_2t(index_text: str) -> tuple[int, int] | None:
+    return locate_ecmwf_field(index_text, "2t")
 
 
 def encode_ecm1_gz(
@@ -710,6 +714,136 @@ def pack_ecmwf_layer(
         "nextExpectedAt": iso_utc(next_expected),
         "region": region,
         "bounds": region_bounds(region),
+        "frames": frames_meta,
+    }
+    return layer_obj, written_files, True
+
+
+# ---------------------------------------------------------------------------
+# Layer 2b: ECMWF 0.1° full surface field (temperature + pressure + wind + precip)
+# ---------------------------------------------------------------------------
+
+def _probe_ecmwf_run(now: datetime) -> tuple[datetime, int] | None:
+    base_hour = (now.hour // 6) * 6
+    newest_run = now.replace(hour=base_hour, minute=0, second=0, microsecond=0)
+    elapsed_h = (now - newest_run).total_seconds() / 3600.0
+    step_now = max(0, int(round(elapsed_h / 3.0) * 3))
+    for back in range(7):
+        cand_run = newest_run - timedelta(hours=back * 6)
+        cand_step = min(144, max(0, step_now + back * 6))
+        bundle = ecmwf_bundle_path(cand_run, cand_step)
+        if fetch_ecmwf_with_fallback(f"{bundle}.index") is not None:
+            return cand_run, cand_step
+    return None
+
+
+def pack_ecmwf_model_layer(
+    now: datetime,
+    existing_layer: dict[str, Any] | None,
+    out_dir: Path,
+    force: bool,
+    region: str = DEFAULT_REGION,
+) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    probed = _probe_ecmwf_run(now)
+    if probed is None:
+        print(f"[ecmwfModel:{region}] No published ECMWF 0.1° run found; keeping existing")
+        return existing_layer, [], False
+    found_run, base_step = probed
+    version = f"{found_run.strftime('%Y%m%d_%H')}Z"
+    steps_to_pack = [s for s in (base_step, base_step + 3, base_step + 6) if s <= 144]
+    existing_steps = [f.get("stepHours") for f in (existing_layer or {}).get("frames", [])]
+
+    if (
+        not force
+        and existing_layer
+        and existing_layer.get("version") == version
+        and all(s in existing_steps for s in steps_to_pack)
+    ):
+        print(f"[ecmwfModel:{region}] Already up to date at {version}; skipping")
+        return existing_layer, [], False
+
+    print(f"[ecmwfModel:{region}] New run/steps detected: {version} steps={steps_to_pack}")
+    rel_dir = Path("ecmwf") / region / version
+    rel_dir.mkdir(parents=True, exist_ok=True)
+    written_files: list[Path] = []
+    frames_meta: list[dict[str, Any]] = []
+    bounds_tuple = region_bounds_tuple(region)
+    needed_params = ("2t", "msl", "10u", "10v", "tprate")
+
+    for step_h in steps_to_pack:
+        bundle = ecmwf_bundle_path(found_run, step_h)
+        idx_bytes = fetch_ecmwf_with_fallback(f"{bundle}.index")
+        if idx_bytes is None:
+            continue
+        idx_text = idx_bytes.decode("utf-8", errors="replace")
+        arrays: dict[str, np.ndarray] = {}
+        complete = True
+        for param in needed_params:
+            located = locate_ecmwf_field(idx_text, param)
+            if located is None:
+                print(f"[ecmwfModel:{region}] Missing {param} in {bundle}.index")
+                complete = False
+                break
+            grib_bytes = fetch_ecmwf_with_fallback(f"{bundle}.grib2", byte_range=located)
+            if grib_bytes is None:
+                complete = False
+                break
+            vals, north_lat, lon1, di, dj, _, _ = decode_grib2_message(grib_bytes)
+            arrays[param] = crop_domain(vals, north_lat, lon1, di, dj, bounds_tuple)
+        if not complete:
+            continue
+
+        temp_k = arrays["2t"]
+        msl = arrays["msl"]
+        if float(np.mean(msl)) < 2000.0:
+            msl = msl * 100.0
+        zeros = np.zeros_like(temp_k, dtype=np.float32)
+        png_bytes = encode_gfs_3panel_png(
+            temp_k=temp_k,
+            pres_pa=msl,
+            u_ms=arrays["10u"],
+            v_ms=arrays["10v"],
+            refc_dbz=zeros,
+            prate_kg=arrays["tprate"],
+            pm25_ugm3=zeros,
+        )
+        rel_path = f"ecmwf/{region}/{version}/step_{step_h:03d}.field.png"
+        dst = out_dir / rel_path
+        dst.write_bytes(png_bytes)
+        written_files.append(dst)
+        valid_dt = found_run + timedelta(hours=step_h)
+        frames_meta.append({
+            "stepHours": step_h,
+            "validUtc": iso_utc(valid_dt),
+            "file": rel_path,
+            "bytes": len(png_bytes),
+        })
+        print(f"[ecmwfModel:{region}] Packed {rel_path} ({len(png_bytes) // 1024} KB)")
+
+    if not frames_meta:
+        return existing_layer, [], False
+
+    next_expected = found_run + timedelta(hours=14, minutes=30)
+    layer_obj = {
+        "schemaVersion": 3,
+        "format": "field-png-3panel",
+        "encoding": "rgb-3panel-tp-uv-radar-pm25",
+        "source": "ECMWF Open Data 0.1deg (CC BY 4.0)",
+        "version": version,
+        "runUtc": iso_utc(found_run),
+        "publishedAt": iso_utc(now),
+        "nextExpectedAt": iso_utc(next_expected),
+        "region": region,
+        "bounds": region_bounds(region),
+        "ranges": {
+            "tempC": [T_MIN, T_MAX],
+            "pressureHpa": [P_MIN, P_MAX],
+            "uMs": [UV_MIN, UV_MAX],
+            "vMs": [UV_MIN, UV_MAX],
+            "radarDbz": [DBZ_MIN, DBZ_MAX],
+            "precipMaxMmh": PRATE_MAX,
+            "pm25MaxUgm3": PM25_MAX,
+        },
         "frames": frames_meta,
     }
     return layer_obj, written_files, True
@@ -1192,8 +1326,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="SynopticWeather unified feed packager")
     parser.add_argument(
         "--layers",
-        default="gfs,ecmwf,radar,typhoons",
-        help="Comma-separated layers to check/pack: gfs,ecmwf,radar,typhoons",
+        default="gfs,ecmwf,ecmwfModel,radar,typhoons",
+        help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfModel,radar,typhoons",
     )
     parser.add_argument(
         "--regions",
@@ -1228,6 +1362,7 @@ def main() -> int:
     runners = [
         ("gfs", "gfs", pack_gfs_layer),
         ("ecmwf", "ecmwfTemp", pack_ecmwf_layer),
+        ("ecmwfModel", "ecmwfModel", pack_ecmwf_model_layer),
         ("radar", "radar", pack_radar_layer),
         ("typhoons", "typhoons", pack_typhoons_layer),
     ]

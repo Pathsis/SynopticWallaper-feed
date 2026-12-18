@@ -9,7 +9,7 @@ on:
     inputs:
       layers:
         description: "Layers to check/pack (comma-separated)"
-        default: "gfs,ecmwf,typhoons"
+        default: "gfs,ecmwf,ecmwfModel,typhoons"
         required: true
       regions:
         description: "Region shards to check/pack (comma-separated)"
@@ -78,7 +78,7 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
-          LAYERS="${{ inputs.layers || 'gfs,ecmwf,typhoons' }}"
+          LAYERS="${{ inputs.layers || 'gfs,ecmwf,ecmwfModel,typhoons' }}"
           REGIONS="${{ inputs.regions || 'east-asia,north-america,europe,oceania' }}"
           FORCE_FLAG=""
           if [ "${{ inputs.force }}" = "true" ]; then
