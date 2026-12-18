@@ -267,9 +267,11 @@ def crop_domain(
     ny = int(round((b_lat_max - b_lat_min) / dj)) + 1
     col0 = int(round(((b_lon_min - lon1 + 360.0) % 360.0) / di))
     row0 = int(round((north_lat - b_lat_max) / dj))
-    if row0 < 0 or col0 < 0 or row0 + ny > vals.shape[0] or col0 + nx > vals.shape[1]:
+    if row0 < 0 or col0 < 0 or row0 + ny > vals.shape[0] or nx > vals.shape[1]:
         raise RuntimeError(f"Grid {vals.shape} does not cover domain (row0={row0}, col0={col0}, ny={ny}, nx={nx})")
-    return vals[row0 : row0 + ny, col0 : col0 + nx]
+    # Regions such as Europe straddle the prime meridian (0°), so the global grid wraps around.
+    cols = [(col0 + k) % vals.shape[1] for k in range(nx)]
+    return vals[row0 : row0 + ny, cols]
 
 
 # ---------------------------------------------------------------------------
