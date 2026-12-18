@@ -63,6 +63,19 @@ REGIONS: dict[str, dict[str, Any]] = {
 }
 DEFAULT_REGION = "east-asia"
 
+# RainViewer Web-Mercator tile grids stitched per region (512 px tiles).
+RADAR_REGIONS: dict[str, dict[str, Any]] = {
+    "east-asia": {
+        "bounds": {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.7765736},
+        "zoom": 4, "xMin": 11, "xMax": 14, "yMin": 5, "yMax": 7,
+    },
+    "north-america": {
+        # z=3, x=0..2, y=1..3 covers -180..-45°E and 0..79.17°N (all of Canada, US & Mexico).
+        "bounds": {"lonMin": -180.0, "lonMax": -45.0, "latMin": 0.0, "latMax": 79.1713346},
+        "zoom": 3, "xMin": 0, "xMax": 2, "yMin": 1, "yMax": 3,
+    },
+}
+
 
 def region_bounds(region: str) -> dict[str, float]:
     return REGIONS[region]["bounds"]
@@ -654,12 +667,16 @@ def pack_ecmwf_layer(
 # Layer 3: RainViewer Doppler Radar (12-tile stitched 2048x1536 PNG)
 # ---------------------------------------------------------------------------
 
-def stitch_rainviewer_frame(host: str, frame_path: str) -> bytes | None:
-    tiles_xy = [(col, row, 11 + col, 5 + row) for row in range(3) for col in range(4)]
+def stitch_rainviewer_frame(host: str, frame_path: str, region: str = DEFAULT_REGION) -> bytes | None:
+    cfg = RADAR_REGIONS[region]
+    xs = range(cfg["xMin"], cfg["xMax"] + 1)
+    ys = range(cfg["yMin"], cfg["yMax"] + 1)
+    zoom = cfg["zoom"]
+    tiles_xy = [(col, row, tx, ty) for row, ty in enumerate(ys) for col, tx in enumerate(xs)]
 
     def fetch_tile(item: tuple[int, int, int, int]) -> tuple[int, int, bytes | None]:
         col, row, tx, ty = item
-        url = f"{host}{frame_path}/512/4/{tx}/{ty}/2/0_0.png"
+        url = f"{host}{frame_path}/512/{zoom}/{tx}/{ty}/2/0_0.png"
         try:
             return col, row, http_get_bytes(url, timeout=12)
         except Exception:
@@ -671,7 +688,7 @@ def stitch_rainviewer_frame(host: str, frame_path: str) -> bytes | None:
     if any(b is None for _, _, b in results):
         return None
 
-    canvas = Image.new("RGBA", (4 * 512, 3 * 512), (0, 0, 0, 0))
+    canvas = Image.new("RGBA", (len(xs) * 512, len(ys) * 512), (0, 0, 0, 0))
     for col, row, raw in results:
         assert raw is not None
         tile = Image.open(io.BytesIO(raw)).convert("RGBA")
@@ -689,8 +706,8 @@ def pack_radar_layer(
     force: bool,
     region: str = DEFAULT_REGION,
 ) -> tuple[dict[str, Any] | None, list[Path], bool]:
-    if region != DEFAULT_REGION:
-        print(f"[radar:{region}] No radar packer configured yet; skipping")
+    if region not in RADAR_REGIONS:
+        print(f"[radar:{region}] No radar packer configured for this region; skipping")
         return existing_layer, [], False
     meta = json.loads(http_get_bytes(RAINVIEWER_META, timeout=12).decode("utf-8"))
     host = meta["host"]
@@ -716,17 +733,17 @@ def pack_radar_layer(
         int(f["time"]): f for f in (existing_layer or {}).get("frames", []) if "time" in f
     }
 
-    (out_dir / "radar").mkdir(parents=True, exist_ok=True)
+    (out_dir / "radar" / region).mkdir(parents=True, exist_ok=True)
     written_files: list[Path] = []
     frames_meta: list[dict[str, Any]] = []
 
     for item in recent:
         ts = int(item["time"])
-        rel_path = f"radar/{ts}.png"
+        rel_path = f"radar/{region}/{ts}.png"
         if not force and ts in existing_by_time:
             frames_meta.append(existing_by_time[ts])
             continue
-        png_bytes = stitch_rainviewer_frame(host, item["path"])
+        png_bytes = stitch_rainviewer_frame(host, item["path"], region)
         if png_bytes is None:
             print(f"[radar] Incomplete tile batch for {ts}; skipping frame")
             continue
@@ -745,14 +762,10 @@ def pack_radar_layer(
         return existing_layer, [], False
 
     next_expected = datetime.fromtimestamp(latest_time, tz=timezone.utc) + timedelta(minutes=12)
-    bounds = {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.7765736}
+    bounds = RADAR_REGIONS[region]["bounds"]
     next_expected_iso = iso_utc(next_expected)
-    # Regional radar slots let the client pick the licensed source for the user's location.
-    # Today only the prototype East Asia RainViewer slot is published; future packers add
-    # e.g. {"id": "us", "source": "noaa-mrms", ...} and {"id": "global", "source": "gfs-refc", ...}
-    # here without breaking older clients, which keep reading the top-level frames/bounds.
     region_obj = {
-        "id": "east-asia",
+        "id": region,
         "source": "rainviewer",
         "bounds": bounds,
         "nextExpectedAt": next_expected_iso,
@@ -762,6 +775,7 @@ def pack_radar_layer(
         "version": str(frames_meta[-1]["time"]),
         "publishedAt": iso_utc(now),
         "nextExpectedAt": next_expected_iso,
+        "region": region,
         "source": "rainviewer",
         "bounds": bounds,
         "frames": frames_meta,
