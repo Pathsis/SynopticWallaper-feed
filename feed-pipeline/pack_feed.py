@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import copy
 import gzip
 import hashlib
 import io
@@ -870,26 +871,81 @@ def upload_to_r2(out_dir: Path, files: list[Path]) -> None:
         print(f"[upload] s3://{bucket}/{rel_key} ({cache_control})")
 
 
-def prune_unreferenced_files(out_dir: Path, manifest: dict[str, Any]) -> None:
-    """Deletes stale cycle/radar files not referenced by the active manifest (keeps feed-data compact)."""
-    keep: set[str] = {"manifest.json", "gfs_latest.json"}
+# How long an asset stays on disk after the active manifest stops referencing it. CDN edges can
+# keep serving an older manifest for a while (jsDelivr branch URLs cache for 12 hours), and those
+# cached manifests still point at the previous cycle's files. Deleting them immediately turns those
+# clients into HTTP 404s, so prune keeps a grace window before removing old cycles and radar frames.
+RETENTION_FILE = "retention.json"
+RETENTION_TTL_SECONDS = (
+    ("radar/", 2 * 60 * 60),
+    ("gfs/", 24 * 60 * 60),
+    ("ecmwf/", 24 * 60 * 60),
+    ("typhoons/", 24 * 60 * 60),
+)
+RETENTION_DEFAULT_TTL_SECONDS = 60 * 60
+
+
+def _retention_ttl(rel: str) -> int:
+    for prefix, ttl in RETENTION_TTL_SECONDS:
+        if rel.startswith(prefix):
+            return ttl
+    return RETENTION_DEFAULT_TTL_SECONDS
+
+
+def _manifest_referenced_files(manifest: dict[str, Any]) -> set[str]:
+    referenced: set[str] = set()
     layers = manifest.get("layers", {})
     for key in ("gfs", "ecmwfTemp", "radar"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in layer.get("frames", []):
                 if isinstance(frame, dict) and frame.get("file"):
-                    keep.add(str(frame["file"]))
+                    referenced.add(str(frame["file"]))
     typhoons = layers.get("typhoons")
     if isinstance(typhoons, dict) and typhoons.get("file"):
-        keep.add(str(typhoons["file"]))
+        referenced.add(str(typhoons["file"]))
+    return referenced
+
+
+def prune_unreferenced_files(
+    out_dir: Path,
+    manifest: dict[str, Any],
+    previous_manifest: dict[str, Any] | None = None,
+    now_epoch: float | None = None,
+) -> Path:
+    """Deletes expired files while keeping a grace window for cached manifests (keeps feed-data compact)."""
+    now = time.time() if now_epoch is None else now_epoch
+    keep: set[str] = {"manifest.json", "gfs_latest.json", RETENTION_FILE}
+    referenced = _manifest_referenced_files(manifest)
+    keep |= referenced
+
+    retention_path = out_dir / RETENTION_FILE
+    try:
+        previous = json.loads(retention_path.read_text(encoding="utf-8"))
+        if not isinstance(previous, dict):
+            previous = {}
+    except (OSError, ValueError):
+        previous = {}
+    expiry: dict[str, float] = {}
+    for rel, expire_at in previous.items():
+        if isinstance(expire_at, (int, float)):
+            expiry[str(rel)] = float(expire_at)
+
+    # Refresh the grace window for the active manifest and for the manifest that was cached before
+    # this publish, so a client holding that older CDN snapshot can still fetch its assets.
+    current_and_previous = set(referenced)
+    if previous_manifest:
+        current_and_previous |= _manifest_referenced_files(previous_manifest)
+    for rel in current_and_previous:
+        expiry[rel] = max(expiry.get(rel, 0.0), now + _retention_ttl(rel))
+    expiry = {rel: ts for rel, ts in expiry.items() if ts > now}
 
     removed = 0
     for path in list(out_dir.rglob("*")):
         if path.is_dir() or ".git" in path.parts:
             continue
         rel = path.relative_to(out_dir).as_posix()
-        if rel not in keep:
+        if rel not in keep and rel not in expiry:
             path.unlink(missing_ok=True)
             removed += 1
     for d in sorted((p for p in out_dir.rglob("*") if p.is_dir() and ".git" not in p.parts), reverse=True):
@@ -897,8 +953,12 @@ def prune_unreferenced_files(out_dir: Path, manifest: dict[str, Any]) -> None:
             d.rmdir()
         except OSError:
             pass
+    retention_path.write_text(json.dumps(dict(sorted(expiry.items())), indent=2), encoding="utf-8")
     if removed:
-        print(f"[prune] Removed {removed} stale file(s)")
+        print(f"[prune] Removed {removed} stale file(s); kept {len(expiry)} retained asset(s)")
+    else:
+        print(f"[prune] No stale files; kept {len(expiry)} retained asset(s)")
+    return retention_path
 
 
 def main() -> int:
@@ -925,6 +985,7 @@ def main() -> int:
     now = utc_now()
 
     manifest = load_existing_manifest(out_dir, args.state_url.strip() or None)
+    previous_manifest = copy.deepcopy(manifest)
     layers = manifest.setdefault("layers", {})
     changed_files: list[Path] = []
     any_changed = False
@@ -959,7 +1020,8 @@ def main() -> int:
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         changed_files.append(manifest_path)
         if args.prune:
-            prune_unreferenced_files(out_dir, manifest)
+            retention_path = prune_unreferenced_files(out_dir, manifest, previous_manifest=previous_manifest)
+            changed_files.append(retention_path)
         marker.write_text("1", encoding="utf-8")
         print(f"[manifest] Updated {manifest_path} ({len(changed_files)} file(s) staged)")
         if args.upload:
