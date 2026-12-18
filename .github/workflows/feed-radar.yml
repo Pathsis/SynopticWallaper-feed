@@ -68,7 +68,7 @@ jobs:
             FORCE_FLAG="--force"
           fi
           python3 feed-pipeline/pack_feed.py \
-            --layers radar \
+            --layers radar,radarus \
             --regions "east-asia,north-america,europe,oceania" \
             --out-dir feed-dist \
             --prune \

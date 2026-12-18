@@ -19,6 +19,7 @@ import io
 import json
 import math
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -852,6 +853,147 @@ def pack_ecmwf_model_layer(
 # ---------------------------------------------------------------------------
 # Layer 3: RainViewer Doppler Radar (12-tile stitched 2048x1536 PNG)
 # ---------------------------------------------------------------------------
+# Layer 3b: NOAA MRMS US composite reflectivity (public domain, AWS Open Data)
+# ---------------------------------------------------------------------------
+
+MRMS_BOUNDS = {
+    "lonMin": -124.995, "lonMax": -66.015,
+    "latMin": 24.995, "latMax": 49.995,
+}
+MRMS_BUCKET = "https://noaa-mrms-pds.s3.amazonaws.com"
+MRMS_PREFIX = "CONUS/MergedReflectivityQCComposite_00.50"
+
+
+def mrms_list_recent(now: datetime) -> list[tuple[int, str]]:
+    date_str = now.strftime("%Y%m%d")
+    url = f"{MRMS_BUCKET}/?list-type=2&prefix={MRMS_PREFIX}/{date_str}/&max-keys=1000"
+    xml = http_get_bytes(url, timeout=20).decode("utf-8", errors="replace")
+    keys = re.findall(r"<Key>(.*?)</Key>", xml)
+    entries: list[tuple[int, str]] = []
+    pat = re.compile(r"_(\d{8})-(\d{6})\.grib2\.gz$")
+    for key in keys:
+        m = pat.search(key)
+        if not m:
+            continue
+        dt = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+        entries.append((int(dt.timestamp()), key))
+    entries.sort()
+    if not entries:
+        return []
+    now_ts = int(now.timestamp())
+    chosen: dict[int, tuple[int, str]] = {}
+    for minutes_back in (30, 20, 10, 0):
+        target = now_ts - minutes_back * 60
+        candidates = [e for e in entries if e[0] <= target]
+        pick = candidates[-1] if candidates else entries[0]
+        chosen[pick[0]] = pick
+    return [chosen[t] for t in sorted(chosen)]
+
+
+def colorize_mrms_reflectivity(dbz: np.ndarray) -> np.ndarray:
+    h, w = dbz.shape
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    def paint(lo: float, hi: float, r: int, g: int, b: int, a: int):
+        m = (dbz >= lo) & (dbz < hi)
+        rgba[m, 0] = r; rgba[m, 1] = g; rgba[m, 2] = b; rgba[m, 3] = a
+    paint(5.0, 15.0, 20, 70, 220, 140)
+    paint(15.0, 25.0, 30, 130, 235, 175)
+    paint(25.0, 35.0, 40, 200, 110, 200)
+    paint(35.0, 45.0, 250, 215, 50, 225)
+    paint(45.0, 55.0, 245, 125, 40, 240)
+    paint(55.0, 90.0, 230, 40, 55, 250)
+    return rgba
+
+
+def pack_mrms_frame_png(raw_gz: bytes) -> bytes | None:
+    raw = gzip.decompress(raw_gz)
+    vals, north_lat, lon1, di, dj, ni, nj = decode_grib2_message(raw)
+    if ni < 1000 or nj < 1000:
+        raise RuntimeError(f"Unexpected MRMS grid {ni}x{nj}")
+    col0 = int(round(((-124.995 - lon1 + 360.0) % 360.0) / di))
+    row0 = int(round((north_lat - 49.995) / dj))
+    out_rows, out_cols = 1251, 2950  # 25° x 59° at 0.02° sampling
+    if row0 < 0 or col0 < 0 or row0 + out_rows * 2 > vals.shape[0] or col0 + out_cols * 2 > vals.shape[1]:
+        raise RuntimeError(f"MRMS grid {vals.shape} does not cover US crop (row0={row0}, col0={col0})")
+    sub = vals[row0 : row0 + out_rows * 2 : 2, col0 : col0 + out_cols * 2 : 2]
+    rgba = colorize_mrms_reflectivity(sub.astype(np.float32))
+    img = Image.fromarray(rgba, mode="RGBA").resize((2560, 1086), Image.BILINEAR)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def pack_radar_mrms_layer(
+    now: datetime,
+    existing_layer: dict[str, Any] | None,
+    out_dir: Path,
+    force: bool,
+    region: str = DEFAULT_REGION,
+) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    if region != "north-america":
+        return existing_layer, [], False
+    recent = mrms_list_recent(now)
+    if not recent:
+        print("[radarUs] MRMS listing empty; keeping existing")
+        return existing_layer, [], False
+    version = str(recent[-1][0])
+    if not force and existing_layer and existing_layer.get("version") == version:
+        print(f"[radarUs] Already up to date at {version}; skipping")
+        return existing_layer, [], False
+    existing_regions = (existing_layer or {}).get("regions") or []
+    existing_by_time = {
+        int(f["time"]): f for f in (existing_regions[0].get("frames", []) if existing_regions else []) if "time" in f
+    }
+    (out_dir / "radar" / "north-america-us").mkdir(parents=True, exist_ok=True)
+    written_files: list[Path] = []
+    frames_meta: list[dict[str, Any]] = []
+    for ts, key in recent:
+        rel_path = f"radar/north-america-us/{ts}.png"
+        if not force and ts in existing_by_time and existing_by_time[ts].get("file"):
+            frames_meta.append(existing_by_time[ts])
+            continue
+        try:
+            raw_gz = http_get_bytes(f"{MRMS_BUCKET}/{key}", timeout=30)
+            png_bytes = pack_mrms_frame_png(raw_gz)
+        except Exception as exc:
+            print(f"[radarUs] Failed {key}: {exc}")
+            continue
+        if not png_bytes:
+            continue
+        dst = out_dir / rel_path
+        dst.write_bytes(png_bytes)
+        written_files.append(dst)
+        frames_meta.append({
+            "time": ts,
+            "validUtc": iso_utc(datetime.fromtimestamp(ts, tz=timezone.utc)),
+            "file": rel_path,
+            "bytes": len(png_bytes),
+        })
+        print(f"[radarUs] Packed {rel_path} ({len(png_bytes) // 1024} KB)")
+    if not frames_meta:
+        return existing_layer, [], False
+    next_expected = datetime.fromtimestamp(frames_meta[-1]["time"], tz=timezone.utc) + timedelta(minutes=4)
+    region_obj = {
+        "id": "north-america-us",
+        "source": "noaa-mrms",
+        "bounds": MRMS_BOUNDS,
+        "nextExpectedAt": iso_utc(next_expected),
+        "frames": frames_meta,
+    }
+    layer_obj = {
+        "version": str(frames_meta[-1]["time"]),
+        "publishedAt": iso_utc(now),
+        "nextExpectedAt": iso_utc(next_expected),
+        "region": "north-america",
+        "source": "noaa-mrms",
+        "bounds": MRMS_BOUNDS,
+        "frames": [],
+        "regions": [region_obj],
+    }
+    return layer_obj, written_files, True
+
+
+# ---------------------------------------------------------------------------
 
 def stitch_rainviewer_frame(host: str, frame_path: str, cfg: dict[str, Any]) -> bytes | None:
     xs = range(cfg["xMin"], cfg["xMax"] + 1)
@@ -1224,7 +1366,7 @@ def _iter_manifest_frames(layer: dict[str, Any]):
 def _manifest_referenced_files(manifest: dict[str, Any]) -> set[str]:
     referenced: set[str] = set()
     layers = manifest.get("layers", {})
-    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "radar"):
+    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "radar", "radarUs"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in _iter_manifest_frames(layer):
@@ -1246,7 +1388,7 @@ def apply_asset_base(manifest: dict[str, Any], asset_base: str) -> dict[str, Any
 
     published = copy.deepcopy(manifest)
     layers = published.get("layers", {})
-    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "radar"):
+    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "radar", "radarUs"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in _iter_manifest_frames(layer):
@@ -1326,7 +1468,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="SynopticWeather unified feed packager")
     parser.add_argument(
         "--layers",
-        default="gfs,ecmwf,ecmwfmodel,radar,typhoons",
+        default="gfs,ecmwf,ecmwfmodel,radar,radarus,typhoons",
         help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfmodel,radar,typhoons",
     )
     parser.add_argument(
@@ -1364,6 +1506,7 @@ def main() -> int:
         ("ecmwf", "ecmwfTemp", pack_ecmwf_layer),
         ("ecmwfmodel", "ecmwfModel", pack_ecmwf_model_layer),
         ("radar", "radar", pack_radar_layer),
+        ("radarus", "radarUs", pack_radar_mrms_layer),
         ("typhoons", "typhoons", pack_typhoons_layer),
     ]
 
