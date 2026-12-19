@@ -91,6 +91,17 @@ class GfsCacheTest(unittest.TestCase):
             pf._GFS_FIELDS_CACHE.clear()
 
 
+class RadarSlotGeometryTest(unittest.TestCase):
+    def test_north_america_north_slot_matches_alaska_canada_bounds(self):
+        slot = next(s for s in pf.RADAR_REGIONS["north-america"] if s["id"] == "north-america-north")
+        self.assertEqual((3, 0, 2, 0, 1), (slot["zoom"], slot["xMin"], slot["xMax"], slot["yMin"], slot["yMax"]))
+        # z=3, x=0..2, y=0..1 spans 40.98-85.05N and 180-45W.
+        self.assertAlmostEqual(40.979898, slot["bounds"]["latMin"], places=5)
+        self.assertAlmostEqual(85.051129, slot["bounds"]["latMax"], places=5)
+        self.assertAlmostEqual(-180.0, slot["bounds"]["lonMin"], places=5)
+        self.assertAlmostEqual(-45.0, slot["bounds"]["lonMax"], places=5)
+
+
 class MrmsMidnightTest(unittest.TestCase):
     def test_early_utc_uses_previous_day_frames(self):
         now = datetime(2026, 12, 20, 0, 5, tzinfo=timezone.utc)

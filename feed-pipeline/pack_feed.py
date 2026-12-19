@@ -132,6 +132,12 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
             "bounds": {"lonMin": -146.25, "lonMax": -90.0, "latMin": 11.178402, "latMax": 55.776573},
             "zoom": 5, "xMin": 3, "xMax": 7, "yMin": 10, "yMax": 14,
         },
+        {
+            # z=3, x=0..2, y=1..2: Alaska, northern Canada and Greenland at 1536x1024.
+            "id": "north-america-north",
+            "bounds": {"lonMin": -180.0, "lonMax": -45.0, "latMin": 40.979898, "latMax": 85.051129},
+            "zoom": 3, "xMin": 0, "xMax": 2, "yMin": 0, "yMax": 1,
+        },
     ],
     "europe": [
         {
