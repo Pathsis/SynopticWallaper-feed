@@ -2324,6 +2324,8 @@ def main() -> int:
     changed_files: list[Path] = []
     any_changed = False
     errors: list[str] = []
+    layer_attempts = 0
+    layer_successes = 0
     manifest_plan: dict[str, dict[str, Any]] = {}
     changed_keys_by_region: dict[str, set[str]] = {}
 
@@ -2356,10 +2358,12 @@ def main() -> int:
         for cli_name, manifest_key, fn in runners:
             if cli_name not in requested_layers:
                 continue
+            layer_attempts += 1
             try:
                 updated_layer, files, changed = fn(
                     now, layers.get(manifest_key), out_dir, args.force, region=region
                 )
+                layer_successes += 1
                 if updated_layer is not None:
                     layers[manifest_key] = updated_layer
                 if changed:
@@ -2436,8 +2440,15 @@ def main() -> int:
         print("[manifest] No upstream layer changed; zero files written or uploaded.")
 
     if errors:
-        print(f"[manifest] Completed with {len(errors)} layer error(s): " + "; ".join(errors), file=sys.stderr)
-        return 1
+        detail = "; ".join(errors)
+        if layer_attempts > 0 and layer_successes == 0:
+            print(f"[manifest] All attempted layers failed ({len(errors)} error(s)): {detail}", file=sys.stderr)
+            return 1
+        # Partial success: keep the published layers and mark the run with an annotation
+        # instead of turning the whole workflow red (one upstream timeout must not hide
+        # that the other layers were updated successfully).
+        print(f"::warning title=Partial feed failure::Completed with {len(errors)} layer error(s) while {layer_successes} succeeded: {detail}")
+        return 0
     return 0
 
 
