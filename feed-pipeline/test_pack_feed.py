@@ -1,0 +1,115 @@
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pack_feed as pf
+
+
+class ManifestMergeTest(unittest.TestCase):
+    def test_region_merge_preserves_other_layers(self):
+        remote = {"schemaVersion": 2, "generatedAt": "old", "layers": {"gfs": {"v": 1}, "radar": {"v": 1}}}
+        local = {"schemaVersion": 2, "generatedAt": "new", "layers": {"gfs": {"v": 1}, "radar": {"v": 2}}}
+        merged = pf.merge_manifest_for_upload(local, remote, {"kind": "region", "layer_keys": ["radar"]})
+        self.assertEqual({"v": 1}, merged["layers"]["gfs"])
+        self.assertEqual({"v": 2}, merged["layers"]["radar"])
+        self.assertEqual("new", merged["generatedAt"])
+
+    def test_root_merge_unions_regions_and_changed_layers(self):
+        remote = {"schemaVersion": 2, "regions": {"a": {"id": "a"}}, "layers": {"gfs": {"v": 1}, "radar": {"v": 1}}}
+        local = {
+            "schemaVersion": 2,
+            "regions": {"a": {"id": "a"}, "b": {"id": "b"}},
+            "layers": {"gfs": {"v": 2}, "radar": {"v": 1}},
+        }
+        merged = pf.merge_manifest_for_upload(local, remote, {"kind": "root", "layer_keys": ["gfs"]})
+        self.assertEqual({"v": 2}, merged["layers"]["gfs"])
+        self.assertEqual({"v": 1}, merged["layers"]["radar"])
+        self.assertIn("b", merged["regions"])
+
+
+class GeometryTest(unittest.TestCase):
+    def test_equirect_rows_warp_keeps_endpoints_and_shape(self):
+        src = np.arange(10, dtype=np.float32)[:, None] * np.ones((1, 3), dtype=np.float32)
+        warped = pf.warp_equirect_rows_to_mercator(src, 50.0, 25.0, 7)
+        self.assertEqual((7, 3), warped.shape)
+        self.assertAlmostEqual(0.0, float(warped[0, 0]), places=4)
+        self.assertAlmostEqual(9.0, float(warped[-1, 0]), places=4)
+
+    def test_hrrr_wind_rotation_preserves_speed_and_zero_at_central_meridian(self):
+        u = np.array([[10.0, 10.0]], dtype=np.float32)
+        v = np.array([[0.0, 0.0]], dtype=np.float32)
+        ue, ve = pf.rotate_hrrr_winds_to_earth(u, v, np.array([pf.HRRR_LOV, -74.006], dtype=np.float32))
+        self.assertAlmostEqual(10.0, float(ue[0, 0]), places=3)
+        self.assertAlmostEqual(0.0, float(ve[0, 0]), places=3)
+        self.assertAlmostEqual(10.0, float(np.hypot(ue[0, 1], ve[0, 1])), places=3)
+
+
+class GfsCacheTest(unittest.TestCase):
+    def test_fields_downloaded_once_per_fhr(self):
+        idx = "\n".join([
+            "1:0:d=2026121900:PRMSL:mean sea level:0 hour fcst:",
+            "2:10:d=2026121900:REFC:entire atmosphere:0 hour fcst:",
+            "3:20:d=2026121900:TMP:2 m above ground:0 hour fcst:",
+            "4:30:d=2026121900:UGRD:10 m above ground:0 hour fcst:",
+            "5:40:d=2026121900:VGRD:10 m above ground:0 hour fcst:",
+            "6:50:d=2026121900:PRATE:surface:0 hour fcst:",
+        ]).encode()
+        deps = {
+            "PRMSL:mean sea level",
+            "REFC:entire atmosphere",
+            "TMP:2 m above ground",
+            "UGRD:10 m above ground",
+            "VGRD:10 m above ground",
+            "PRATE:surface",
+        }
+        calls = {"n": 0}
+        grid = np.zeros((4, 4), dtype=np.float32)
+
+        def fake_get(url, byte_range=None, timeout=30):
+            if url.endswith(".idx"):
+                return idx
+            calls["n"] += 1
+            return b"grib"
+
+        def fake_decode(raw):
+            return grid, 2.0, 0.0, 1.0, 1.0, 4, 4
+
+        pf._GFS_FIELDS_CACHE.clear()
+        try:
+            with mock.patch.object(pf, "http_get_bytes", fake_get), mock.patch.object(pf, "decode_grib2_message", fake_decode):
+                a = pf.fetch_gfs_fields_for_fhr("20261219", "00", 0, deps)
+                b = pf.fetch_gfs_fields_for_fhr("20261219", "00", 0, deps)
+            self.assertEqual(6, calls["n"])
+            self.assertEqual(set(deps), set(a.keys()))
+            self.assertIs(a, b)
+        finally:
+            pf._GFS_FIELDS_CACHE.clear()
+
+
+class MrmsMidnightTest(unittest.TestCase):
+    def test_early_utc_uses_previous_day_frames(self):
+        now = datetime(2026, 12, 20, 0, 5, tzinfo=timezone.utc)
+        keys = []
+        for day, hhmm_list in [
+            ("20261219", ["2350", "2340", "2330", "2320"]),
+            ("20261220", ["0000"]),
+        ]:
+            for hhmm in hhmm_list:
+                keys.append(f"<Key>CONUS/MergedReflectivityQCComposite_00.50/{day}/MRMS_MergedReflectivityQCComposite_00.50_{day}-{hhmm}00.grib2.gz</Key>")
+        xml = "<ListBucketResult>" + "".join(keys) + "</ListBucketResult>"
+
+        with mock.patch.object(pf, "http_get_bytes", return_value=xml.encode()):
+            recent = pf.mrms_list_recent(now)
+        self.assertEqual(4, len(recent))
+        times = [datetime.fromtimestamp(ts, tz=timezone.utc) for ts, _ in recent]
+        self.assertEqual(["2026-12-19T23:30", "2026-12-19T23:40", "2026-12-19T23:50", "2026-12-20T00:00"],
+                         [t.strftime("%Y-%m-%dT%H:%M") for t in times])
+
+
+if __name__ == "__main__":
+    unittest.main()

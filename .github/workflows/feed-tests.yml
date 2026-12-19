@@ -1,0 +1,36 @@
+name: Feed unit tests
+
+on:
+  push:
+    paths:
+      - "feed-pipeline/**"
+      - ".github/workflows/feed-tests.yml"
+  pull_request:
+    paths:
+      - "feed-pipeline/**"
+      - ".github/workflows/feed-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "feed-pipeline/requirements.txt"
+
+      - name: Install dependencies
+        run: pip install -r feed-pipeline/requirements.txt
+
+      - name: Run offline feed unit tests
+        run: python -m unittest discover -s feed-pipeline -p "test_*.py" -v
