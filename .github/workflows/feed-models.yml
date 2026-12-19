@@ -22,7 +22,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: synoptic-feed-publish
+  group: synoptic-feed-${{ github.workflow }}
   cancel-in-progress: false
 
 jobs:

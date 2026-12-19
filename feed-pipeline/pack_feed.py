@@ -268,6 +268,126 @@ def r2_client():
     )
 
 
+def r2_conditional_client():
+    """boto3 client with per-request custom_headers support (for R2 If-Match/If-None-Match)."""
+    client = r2_client()
+
+    def process_custom_arguments(params, context, **kwargs):
+        headers = params.pop("custom_headers", None)
+        if headers:
+            context["custom_headers"] = headers
+
+    def add_custom_headers(params, context, **kwargs):
+        headers = context.get("custom_headers")
+        if headers:
+            params.setdefault("headers", {}).update(headers)
+
+    client.meta.events.register("before-parameter-build.s3.PutObject", process_custom_arguments)
+    client.meta.events.register("before-call.s3.PutObject", add_custom_headers)
+    return client
+
+
+def r2_get_json_with_etag(rel_key: str) -> tuple[dict[str, Any] | None, str | None]:
+    bucket = os.environ.get("R2_BUCKET", "").strip()
+    try:
+        response = r2_client().get_object(Bucket=bucket, Key=rel_key)
+        raw = response["Body"].read()
+        etag = str(response.get("ETag") or "")
+        return json.loads(raw.decode("utf-8")), etag or None
+    except BotoClientError as exc:
+        error = exc.response.get("Error", {}) if hasattr(exc, "response") else {}
+        code = str(error.get("Code", ""))
+        status = (exc.response.get("ResponseMetadata", {}) if hasattr(exc, "response") else {}).get("HTTPStatusCode")
+        if code in ("NoSuchKey", "404", "NotFound") or status == 404:
+            return None, None
+        raise RuntimeError(f"R2 read failed for {rel_key}: {exc}") from exc
+    except Exception as exc:
+        raise RuntimeError(f"R2 read failed for {rel_key}: {exc}") from exc
+
+
+def merge_manifest_for_upload(
+    local_manifest: dict[str, Any],
+    remote_manifest: dict[str, Any] | None,
+    plan: dict[str, Any],
+) -> dict[str, Any]:
+    """Preserves concurrent layer updates from another workflow while applying this run's keys."""
+    if remote_manifest is None:
+        return local_manifest
+    kind = plan.get("kind")
+    layer_keys = set(plan.get("layer_keys") or [])
+    if kind == "region":
+        merged = copy.deepcopy(remote_manifest)
+        merged_layers = copy.deepcopy(remote_manifest.get("layers") or {})
+        local_layers = local_manifest.get("layers") or {}
+        keys = layer_keys if layer_keys else set(local_layers.keys())
+        for key in keys:
+            if key in local_layers:
+                merged_layers[key] = copy.deepcopy(local_layers[key])
+        for key, value in local_manifest.items():
+            if key != "layers":
+                merged[key] = copy.deepcopy(value)
+        merged["layers"] = merged_layers
+        return merged
+    if kind == "root":
+        merged = copy.deepcopy(remote_manifest)
+        merged_regions = copy.deepcopy(remote_manifest.get("regions") or {})
+        for rid, entry in (local_manifest.get("regions") or {}).items():
+            merged_regions[rid] = copy.deepcopy(entry)
+        merged_layers = copy.deepcopy(remote_manifest.get("layers") or {})
+        local_layers = local_manifest.get("layers") or {}
+        keys = layer_keys if layer_keys else set(local_layers.keys())
+        for key in keys:
+            if key in local_layers:
+                merged_layers[key] = copy.deepcopy(local_layers[key])
+        for key, value in local_manifest.items():
+            if key not in ("regions", "layers"):
+                merged[key] = copy.deepcopy(value)
+        merged["regions"] = merged_regions
+        merged["layers"] = merged_layers
+        return merged
+    return local_manifest
+
+
+def upload_manifest_conditional(
+    client,
+    bucket: str,
+    rel_key: str,
+    file_path: Path,
+    plan: dict[str, Any],
+    max_attempts: int = 8,
+) -> None:
+    local_manifest = json.loads(file_path.read_text(encoding="utf-8"))
+    for attempt in range(max_attempts):
+        remote_manifest, etag = r2_get_json_with_etag(rel_key)
+        merged = merge_manifest_for_upload(local_manifest, remote_manifest, plan)
+        if etag:
+            condition = etag if etag.startswith('"') else f'"{etag}"'
+            headers = {"If-Match": condition}
+        else:
+            headers = {"If-None-Match": "*"}
+        body = json.dumps(merged, ensure_ascii=False, indent=2).encode("utf-8")
+        try:
+            client.put_object(
+                Bucket=bucket,
+                Key=rel_key,
+                Body=body,
+                ContentType="application/json; charset=utf-8",
+                CacheControl="public, max-age=60",
+                custom_headers=headers,
+            )
+            print(f"[upload] s3://{bucket}/{rel_key} (public, max-age=60, conditional)")
+            return
+        except BotoClientError as exc:
+            error = exc.response.get("Error", {}) if hasattr(exc, "response") else {}
+            code = str(error.get("Code", ""))
+            status = (exc.response.get("ResponseMetadata", {}) if hasattr(exc, "response") else {}).get("HTTPStatusCode")
+            if code in ("PreconditionFailed", "412") or status == 412:
+                time.sleep(0.4 * (attempt + 1))
+                continue
+            raise
+    raise RuntimeError(f"Conditional manifest upload failed after {max_attempts} attempts: {rel_key}")
+
+
 def load_remote_json(rel_key: str, state_url: str | None) -> dict[str, Any] | None:
     """Reads an existing manifest directly from R2 (bypassing the CDN cache).
 
@@ -423,8 +543,16 @@ def locate_noaa_idx_fields(idx_text: str, wanted: set[str], total_aerosol_only: 
     return found
 
 
+_GFS_PROBE_CACHE: dict[str, tuple[datetime, str, str] | None] = {}
+_GFS_FIELDS_CACHE: dict[tuple[str, str, int], dict[str, tuple[np.ndarray, float, float, float, float, int, int]]] = {}
+_GEFS_PM25_CACHE: dict[tuple[datetime, int], tuple[np.ndarray, float, float, float, float, int, int] | None] = {}
+
+
 def probe_latest_gfs_cycle(now: datetime) -> tuple[datetime, str, str] | None:
     """Finds the newest 6-hourly GFS cycle whose f000..f012 .idx files are all published."""
+    cache_key = now.strftime("%Y%m%d%H")
+    if cache_key in _GFS_PROBE_CACHE:
+        return _GFS_PROBE_CACHE[cache_key]
     base_hour = (now.hour // 6) * 6
     base_dt = now.replace(hour=base_hour, minute=0, second=0, microsecond=0)
     for back_h in (0, 6, 12, 18, 24):
@@ -436,11 +564,14 @@ def probe_latest_gfs_cycle(now: datetime) -> tuple[datetime, str, str] | None:
         if http_head_ok(furthest_url):
             f0_url = f"{NOAA_GFS_S3}/{gfs_s3_key(c_date, c_hour, GFS_FHRS[0])}.idx"
             if http_head_ok(f0_url):
-                return cand, c_date, c_hour
+                result = (cand, c_date, c_hour)
+                _GFS_PROBE_CACHE[cache_key] = result
+                return result
+    _GFS_PROBE_CACHE[cache_key] = None
     return None
 
 
-def fetch_gefs_pm25_slice(target_dt: datetime, region: str = DEFAULT_REGION) -> np.ndarray | None:
+def fetch_gefs_pm25_global(target_dt: datetime) -> tuple[np.ndarray, float, float, float, float, int, int] | None:
     chem_hour = 12 if target_dt.hour >= 12 else 0
     chem_base = target_dt.replace(hour=chem_hour, minute=0, second=0, microsecond=0)
     for back_h in (0, 12, 24):
@@ -449,19 +580,58 @@ def fetch_gefs_pm25_slice(target_dt: datetime, region: str = DEFAULT_REGION) -> 
         if not (0 <= diff_h <= 120):
             continue
         cfhr = ((diff_h + 1) // 3) * 3
+        cache_key = (cand, cfhr)
+        if cache_key in _GEFS_PM25_CACHE:
+            cached = _GEFS_PM25_CACHE[cache_key]
+            if cached is not None:
+                return cached
+            continue
         key = gefs_chem_s3_key(cand.strftime("%Y%m%d"), cand.strftime("%H"), cfhr)
         base_url = f"{NOAA_GEFS_S3}/{key}"
-        if not http_head_ok(base_url + ".idx"):
-            continue
         try:
+            if not http_head_ok(base_url + ".idx"):
+                _GEFS_PM25_CACHE[cache_key] = None
+                continue
             idx_text = http_get_bytes(base_url + ".idx", timeout=15).decode("utf-8", errors="replace")
             ranges = locate_noaa_idx_fields(idx_text, {"PMTF:surface"}, total_aerosol_only=True)
             raw = http_get_bytes(base_url, byte_range=ranges["PMTF:surface"], timeout=30)
-            vals, north_lat, lon1, di, dj, _, _ = decode_grib2_message(raw)
-            return crop_domain(vals, north_lat, lon1, di, dj, region_bounds_tuple(region))
+            decoded = decode_grib2_message(raw)
+            _GEFS_PM25_CACHE[cache_key] = decoded
+            return decoded
         except Exception as exc:
             print(f"[gfs] GEFS PM2.5 fetch failed for {key}: {exc}")
+            _GEFS_PM25_CACHE[cache_key] = None
     return None
+
+
+def fetch_gefs_pm25_slice(target_dt: datetime, region: str = DEFAULT_REGION) -> np.ndarray | None:
+    decoded = fetch_gefs_pm25_global(target_dt)
+    if decoded is None:
+        return None
+    vals, north_lat, lon1, di, dj, _, _ = decoded
+    return crop_domain(vals, north_lat, lon1, di, dj, region_bounds_tuple(region))
+
+
+def fetch_gfs_fields_for_fhr(c_date: str, c_hour: str, fhr: int, wanted: set[str]) -> dict[str, tuple[np.ndarray, float, float, float, float, int, int]]:
+    cache_key = (c_date, c_hour, fhr)
+    cached = _GFS_FIELDS_CACHE.get(cache_key)
+    if cached is not None and wanted.issubset(cached.keys()):
+        return cached
+    key = gfs_s3_key(c_date, c_hour, fhr)
+    base_url = f"{NOAA_GFS_S3}/{key}"
+    idx_text = http_get_bytes(base_url + ".idx", timeout=15).decode("utf-8", errors="replace")
+    ranges = locate_noaa_idx_fields(idx_text, wanted, total_aerosol_only=False)
+    decoded: dict[str, tuple[np.ndarray, float, float, float, float, int, int]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {
+            pool.submit(http_get_bytes, base_url, byte_range, 30): field_key
+            for field_key, byte_range in ranges.items()
+        }
+        for fut in concurrent.futures.as_completed(futs):
+            field_key = futs[fut]
+            decoded[field_key] = decode_grib2_message(fut.result())
+    _GFS_FIELDS_CACHE[cache_key] = decoded
+    return decoded
 
 
 def encode_u16(arr: np.ndarray, vmin: float, vmax: float) -> np.ndarray:
@@ -530,7 +700,10 @@ def pack_gfs_layer(
     version = f"{c_date}_{c_hour}Z"
     next_expected = cycle_dt + timedelta(hours=10, minutes=15)
 
-    if not force and existing_layer and existing_layer.get("version") == version:
+    existing_fhrs = [f.get("fhr") for f in (existing_layer or {}).get("frames", [])]
+    if not force and existing_layer and existing_layer.get("version") == version and all(
+        fhr in existing_fhrs for fhr in GFS_FHRS
+    ):
         print(f"[gfs:{region}] Already up to date at {version}; skipping download")
         return existing_layer, [], False
 
@@ -549,23 +722,12 @@ def pack_gfs_layer(
     rel_dir = Path("gfs") / region / version
     (out_dir / rel_dir).mkdir(parents=True, exist_ok=True)
 
+    region_tuple = region_bounds_tuple(region)
     for fhr in GFS_FHRS:
-        key = gfs_s3_key(c_date, c_hour, fhr)
-        base_url = f"{NOAA_GFS_S3}/{key}"
-        idx_text = http_get_bytes(base_url + ".idx", timeout=15).decode("utf-8", errors="replace")
-        ranges = locate_noaa_idx_fields(idx_text, wanted, total_aerosol_only=False)
-
+        global_fields = fetch_gfs_fields_for_fhr(c_date, c_hour, fhr, wanted)
         fields: dict[str, np.ndarray] = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            futs = {
-                pool.submit(http_get_bytes, base_url, byte_range, 30): field_key
-                for field_key, byte_range in ranges.items()
-            }
-            for fut in concurrent.futures.as_completed(futs):
-                field_key = futs[fut]
-                raw = fut.result()
-                vals, north_lat, lon1, di, dj, _, _ = decode_grib2_message(raw)
-                fields[field_key] = crop_domain(vals, north_lat, lon1, di, dj, region_bounds_tuple(region))
+        for field_key, (vals, north_lat, lon1, di, dj, _ni, _nj) in global_fields.items():
+            fields[field_key] = crop_domain(vals, north_lat, lon1, di, dj, region_tuple)
 
         valid_dt = cycle_dt + timedelta(hours=fhr)
         pm25 = fetch_gefs_pm25_slice(valid_dt, region)
@@ -592,6 +754,13 @@ def pack_gfs_layer(
             "bytes": len(png_bytes),
         })
         print(f"[gfs:{region}] Packed {rel_path} ({len(png_bytes) // 1024} KB)")
+
+    missing_fhrs = [fhr for fhr in GFS_FHRS if fhr not in [f.get("fhr") for f in frames_meta]]
+    if missing_fhrs:
+        print(f"[gfs:{region}] Incomplete cycle {version}, missing fhrs {missing_fhrs}; keeping existing layer")
+        for f in written_files:
+            f.unlink(missing_ok=True)
+        return existing_layer, [], False
 
     layer_obj = {
         "schemaVersion": 3,
@@ -635,6 +804,10 @@ def ecmwf_bundle_path(run_dt: datetime, step_h: int) -> str:
 
 
 _ECMWF_PROBE_CACHE: dict[str, tuple[datetime, int] | None] = {}
+_ECMWF_INDEX_CACHE: dict[str, bytes | None] = {}
+_ECMWF_2T_FIELD_CACHE: dict[tuple[datetime, int], tuple[np.ndarray, float, float, float, float, int, int] | None] = {}
+_ECMWF_PARAM_FIELD_CACHE: dict[tuple[datetime, int, str], tuple[np.ndarray, float, float, float, float, int, int] | None] = {}
+_ECMWF_INDEX_TEXT_CACHE: dict[tuple[datetime, int], str | None] = {}
 
 
 def fetch_ecmwf_with_fallback(
@@ -700,6 +873,73 @@ def locate_ecmwf_2t(index_text: str) -> tuple[int, int] | None:
     return locate_ecmwf_field(index_text, "2t")
 
 
+def fetch_ecmwf_index_text(found_run: datetime, step_h: int) -> str | None:
+    bundle = ecmwf_bundle_path(found_run, step_h)
+    cache_key = (found_run, step_h)
+    if cache_key in _ECMWF_INDEX_TEXT_CACHE:
+        return _ECMWF_INDEX_TEXT_CACHE[cache_key]
+    raw = _ECMWF_INDEX_CACHE.get(bundle + ".index", "__MISSING__")
+    if raw == "__MISSING__":
+        raw = fetch_ecmwf_with_fallback(f"{bundle}.index")
+        _ECMWF_INDEX_CACHE[bundle + ".index"] = raw
+    text = raw.decode("utf-8", errors="replace") if raw is not None else None
+    _ECMWF_INDEX_TEXT_CACHE[cache_key] = text
+    return text
+
+
+def fetch_ecmwf_2t_global(found_run: datetime, step_h: int) -> tuple[np.ndarray, float, float, float, float, int, int] | None:
+    cache_key = (found_run, step_h)
+    if cache_key in _ECMWF_2T_FIELD_CACHE:
+        return _ECMWF_2T_FIELD_CACHE[cache_key]
+    idx_text = fetch_ecmwf_index_text(found_run, step_h)
+    if idx_text is None:
+        _ECMWF_2T_FIELD_CACHE[cache_key] = None
+        return None
+    located = locate_ecmwf_2t(idx_text)
+    if located is None:
+        _ECMWF_2T_FIELD_CACHE[cache_key] = None
+        return None
+    bundle = ecmwf_bundle_path(found_run, step_h)
+    grib_bytes = fetch_ecmwf_with_fallback(f"{bundle}.grib2", byte_range=located)
+    if grib_bytes is None:
+        _ECMWF_2T_FIELD_CACHE[cache_key] = None
+        return None
+    try:
+        decoded = decode_grib2_message(grib_bytes)
+    except Exception as exc:
+        print(f"[ecmwf] Decode failed for {bundle} 2t: {exc}")
+        decoded = None
+    _ECMWF_2T_FIELD_CACHE[cache_key] = decoded
+    return decoded
+
+
+def fetch_ecmwf_param_global(found_run: datetime, step_h: int, param: str) -> tuple[np.ndarray, float, float, float, float, int, int] | None:
+    cache_key = (found_run, step_h, param)
+    if cache_key in _ECMWF_PARAM_FIELD_CACHE:
+        return _ECMWF_PARAM_FIELD_CACHE[cache_key]
+    idx_text = fetch_ecmwf_index_text(found_run, step_h)
+    if idx_text is None:
+        _ECMWF_PARAM_FIELD_CACHE[cache_key] = None
+        return None
+    located = locate_ecmwf_field(idx_text, param)
+    if located is None:
+        print(f"[ecmwfModel] Missing {param} in step {step_h} index")
+        _ECMWF_PARAM_FIELD_CACHE[cache_key] = None
+        return None
+    bundle = ecmwf_bundle_path(found_run, step_h)
+    grib_bytes = fetch_ecmwf_with_fallback(f"{bundle}.grib2", byte_range=located)
+    if grib_bytes is None:
+        _ECMWF_PARAM_FIELD_CACHE[cache_key] = None
+        return None
+    try:
+        decoded = decode_grib2_message(grib_bytes)
+    except Exception as exc:
+        print(f"[ecmwfModel] Decode failed for {bundle} {param}: {exc}")
+        decoded = None
+    _ECMWF_PARAM_FIELD_CACHE[cache_key] = decoded
+    return decoded
+
+
 def encode_ecm1_gz(
     temp_c_north_first: np.ndarray,
     run_dt: datetime,
@@ -763,17 +1003,10 @@ def pack_ecmwf_layer(
     for step_h in steps_to_pack:
         if step_h in frames_by_step and not force:
             continue
-        bundle = ecmwf_bundle_path(found_run, step_h)
-        idx_bytes = fetch_ecmwf_with_fallback(f"{bundle}.index")
-        if idx_bytes is None:
+        decoded = fetch_ecmwf_2t_global(found_run, step_h)
+        if decoded is None:
             continue
-        located = locate_ecmwf_2t(idx_bytes.decode("utf-8", errors="replace"))
-        if located is None:
-            continue
-        grib_bytes = fetch_ecmwf_with_fallback(f"{bundle}.grib2", byte_range=located)
-        if grib_bytes is None:
-            continue
-        vals_k, north_lat, lon1, di, dj, _, _ = decode_grib2_message(grib_bytes)
+        vals_k, north_lat, lon1, di, dj, _, _ = decoded
         cropped_c = crop_domain(vals_k, north_lat, lon1, di, dj, region_bounds_tuple(region)) - 273.15
         gz_bytes = encode_ecm1_gz(cropped_c, found_run, step_h, region_bounds_tuple(region))
         rel_path = f"ecmwf/{region}/{version}/step_{step_h:03d}.bin.gz"
@@ -878,24 +1111,14 @@ def pack_ecmwf_model_layer(
     for step_h in steps_to_pack:
         if step_h in frames_by_step and not force:
             continue
-        bundle = ecmwf_bundle_path(found_run, step_h)
-        idx_bytes = fetch_ecmwf_with_fallback(f"{bundle}.index")
-        if idx_bytes is None:
-            continue
-        idx_text = idx_bytes.decode("utf-8", errors="replace")
         arrays: dict[str, np.ndarray] = {}
         complete = True
         for param in needed_params:
-            located = locate_ecmwf_field(idx_text, param)
-            if located is None:
-                print(f"[ecmwfModel:{region}] Missing {param} in {bundle}.index")
+            decoded = fetch_ecmwf_param_global(found_run, step_h, param)
+            if decoded is None:
                 complete = False
                 break
-            grib_bytes = fetch_ecmwf_with_fallback(f"{bundle}.grib2", byte_range=located)
-            if grib_bytes is None:
-                complete = False
-                break
-            vals, north_lat, lon1, di, dj, _, _ = decode_grib2_message(grib_bytes)
+            vals, north_lat, lon1, di, dj, _, _ = decoded
             arrays[param] = crop_domain(vals, north_lat, lon1, di, dj, bounds_tuple)
         if not complete:
             continue
@@ -1764,7 +1987,7 @@ def pack_typhoons_layer(
     force: bool,
     region: str = DEFAULT_REGION,
 ) -> tuple[dict[str, Any] | None, list[Path], bool]:
-    if region != DEFAULT_REGION:
+    if region not in (DEFAULT_REGION, "southeast-asia"):
         return existing_layer, [], False
     list_raw = http_get_bytes(NMC_TYPHOON_LIST, timeout=12).decode("utf-8", errors="replace")
     ty_list = unwrap_jsonp(list_raw).get("typhoonList", [])
@@ -1818,7 +2041,7 @@ def pack_typhoons_layer(
 # Upload to S3 / Cloudflare R2
 # ---------------------------------------------------------------------------
 
-def upload_to_r2(out_dir: Path, files: list[Path]) -> None:
+def upload_to_r2(out_dir: Path, files: list[Path], manifest_plan: dict[str, dict[str, Any]] | None = None) -> None:
     endpoint = os.environ.get("R2_ENDPOINT", "").strip()
     bucket = os.environ.get("R2_BUCKET", "").strip()
     access_key = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
@@ -1829,7 +2052,8 @@ def upload_to_r2(out_dir: Path, files: list[Path]) -> None:
     if boto3 is None:
         raise RuntimeError("boto3 is required for R2 upload")
 
-    client = r2_client()
+    client = r2_conditional_client()
+    plan_by_key = manifest_plan or {}
 
     # Upload immutable versioned assets first, then manifest.json / gfs_latest.json last (atomic flip)
     def sort_key(p: Path) -> int:
@@ -1837,6 +2061,9 @@ def upload_to_r2(out_dir: Path, files: list[Path]) -> None:
 
     for file_path in sorted(files, key=sort_key):
         rel_key = file_path.relative_to(out_dir).as_posix()
+        if file_path.name == "manifest.json" and rel_key in plan_by_key:
+            upload_manifest_conditional(client, bucket, rel_key, file_path, plan_by_key[rel_key])
+            continue
         is_manifest = file_path.name in ("manifest.json", "gfs_latest.json", RETENTION_FILE)
         if file_path.suffix == ".json":
             content_type = "application/json; charset=utf-8"
@@ -2041,6 +2268,8 @@ def main() -> int:
     changed_files: list[Path] = []
     any_changed = False
     errors: list[str] = []
+    manifest_plan: dict[str, dict[str, Any]] = {}
+    changed_keys_by_region: dict[str, set[str]] = {}
 
     runners = [
         ("gfs", "gfs", pack_gfs_layer),
@@ -2067,6 +2296,7 @@ def main() -> int:
                 region_manifest["layers"] = copy.deepcopy(root_manifest["layers"])
         layers = region_manifest.setdefault("layers", {})
         region_changed = False
+        changed_manifest_keys: set[str] = set()
         for cli_name, manifest_key, fn in runners:
             if cli_name not in requested_layers:
                 continue
@@ -2080,9 +2310,11 @@ def main() -> int:
                     region_changed = True
                     any_changed = True
                     changed_files.extend(files)
+                    changed_manifest_keys.add(manifest_key)
             except Exception as exc:
                 errors.append(f"{cli_name}:{region}: {exc}")
                 print(f"[{cli_name}:{region}] ERROR: {exc}", file=sys.stderr)
+        changed_keys_by_region[region] = changed_manifest_keys
 
         shard_path = out_dir / region_manifest_rel(region)
         shard_changed = region_changed or not region_existed
@@ -2096,6 +2328,11 @@ def main() -> int:
             published_shard = apply_asset_base(region_manifest, asset_base)
             shard_path.write_text(json.dumps(published_shard, ensure_ascii=False, indent=2), encoding="utf-8")
             changed_files.append(shard_path)
+            manifest_plan[region_manifest_rel(region)] = {
+                "kind": "region",
+                "region": region,
+                "layer_keys": sorted(changed_manifest_keys) if region_existed else sorted(layers.keys()),
+            }
         root_regions[region] = {
             "id": region,
             "label": REGIONS[region]["label"],
@@ -2125,6 +2362,8 @@ def main() -> int:
         published_manifest = apply_asset_base(root_manifest, asset_base)
         manifest_path.write_text(json.dumps(published_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         changed_files.append(manifest_path)
+        root_changed_keys = changed_keys_by_region.get(DEFAULT_REGION, set()) if DEFAULT_REGION in requested_regions else set()
+        manifest_plan["manifest.json"] = {"kind": "root", "layer_keys": sorted(root_changed_keys)}
 
     marker = out_dir.parent / ".feed_changed"
     marker.unlink(missing_ok=True)
@@ -2136,7 +2375,7 @@ def main() -> int:
         marker.write_text("1", encoding="utf-8")
         print(f"[manifest] Staged {len(changed_files)} file(s)")
         if args.upload:
-            upload_to_r2(out_dir, changed_files)
+            upload_to_r2(out_dir, changed_files, manifest_plan)
     else:
         print("[manifest] No upstream layer changed; zero files written or uploaded.")
 

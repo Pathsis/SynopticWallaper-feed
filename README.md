@@ -145,3 +145,11 @@ The packer code lives in [`feed-pipeline/`](feed-pipeline/README.md).
 `mrms_list_recent` aligns its four-frame window to 10-minute UTC buckets, so runs inside the same
 bucket select the same timestamps. Consecutive radar runs reuse the overlapping 3 cached frames
 from `existing_regions` and only download/upload the genuinely new frame.
+
+## Publisher safety (2026-12)
+
+- R2 mode reads the existing root/region manifests directly from S3/R2 (`get_object`), bypassing the CDN cache; only changed shards/assets are uploaded and root `manifest.json` is rewritten only when the region index/legacy East Asia mirror changes, preserving ETags/304. Concurrent radar/model workflows use separate GitHub concurrency groups and merge layer updates with R2 conditional `If-Match` retries.
+- A transient state read failure aborts instead of synthesising an empty manifest; 404/NoSuchKey is treated as first initialization.
+- GFS/ECMWF/GEFS fields are downloaded and decoded once per run and cropped for every requested region; GFS/ECMWF partial runs keep the previous complete layer.
+- MRMS/DWD equirectangular radar rows are resampled to Mercator-y before colorizing (fixes ~120 km US / ~33 km DWD north shift); HRRR grid-relative winds are rotated to earth coordinates (asset version suffix `v3`); MRMS lists previous UTC day to avoid the 00:00–00:35 gap; ECMWF/RainViewer/typhoon partial failures keep the existing layer rather than degrading manifests.
+
