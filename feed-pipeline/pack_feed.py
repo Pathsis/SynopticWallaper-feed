@@ -115,7 +115,7 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
         {
             # z=5, x=26..29, y=16..21: Australia and nearby seas at 2048x3072 px.
             "id": "oceania-west",
-            "bounds": {"lonMin": 112.5, "lonMax": 157.5, "latMin": -48.922499, "latMax": 0.0},
+            "bounds": {"lonMin": 112.5, "lonMax": 157.5, "latMin": -55.776573, "latMax": 0.0},
             "zoom": 5, "xMin": 26, "xMax": 29, "yMin": 16, "yMax": 21,
         },
         {
@@ -1152,7 +1152,9 @@ def pack_hrrr_layer(
                 vals, ni, nj = decode_grib2_raw_values(raw)
                 if ni != HRRR_NX or nj != HRRR_NY:
                     raise RuntimeError(f"unexpected HRRR grid {ni}x{nj}")
-                fields[key] = _hrrr_sample(vals, cols, rows)
+                # hrrr_target_grid rows run south -> north; the 3-panel PNG (like GFS/ECMWF)
+                # stores its first row at the northern edge.
+                fields[key] = _hrrr_sample(vals, cols, rows)[::-1, :]
             temp_k = fields["TMP"]
             msl = fields["MSLMA"]
             if float(np.mean(msl)) < 2000.0:
@@ -1285,7 +1287,7 @@ def pack_dwd_rv_frame_png(h5_bytes: bytes) -> bytes | None:
         dbz[r0 + 1, c0 + 1] * fr * fc
     )
     sample = np.where(valid, sample, -99.0).astype(np.float32)
-    rgba = colorize_mrms_reflectivity(sample)
+    rgba = colorize_mrms_reflectivity(sample)[::-1, :]
     img = Image.fromarray(rgba, mode="RGBA")
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
@@ -1697,6 +1699,7 @@ RETENTION_TTL_SECONDS = (
     ("radar/", 2 * 60 * 60),
     ("gfs/", 24 * 60 * 60),
     ("ecmwf/", 24 * 60 * 60),
+    ("hrrr/", 24 * 60 * 60),
     ("typhoons/", 24 * 60 * 60),
 )
 RETENTION_DEFAULT_TTL_SECONDS = 60 * 60
@@ -1712,7 +1715,7 @@ def _retention_ttl(rel: str) -> int:
 def _relative_asset_path(file_value: str) -> str:
     """Turns an absolute CDN asset URL back into its repo-relative path."""
     if file_value.startswith("http://") or file_value.startswith("https://"):
-        for marker in ("gfs/", "ecmwf/", "radar/", "typhoons/"):
+        for marker in ("gfs/", "ecmwf/", "hrrr/", "radar/", "typhoons/"):
             idx = file_value.find("/" + marker)
             if idx >= 0:
                 return file_value[idx + 1:]
