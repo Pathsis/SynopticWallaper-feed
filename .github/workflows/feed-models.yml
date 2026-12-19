@@ -1,10 +1,8 @@
 name: Pack Weather Models (GFS + ECMWF + Typhoons)
 
 on:
-  schedule:
-    # Probe twice per hour around NOAA GFS and ECMWF 0.1° release windows;
-    # skips download immediately when upstream cycle has not changed.
-    - cron: "24,54 * * * *"
+  # Production scheduling is handled by Cloudflare Worker `synoptic-feed-cron`.
+  # No native schedule here: it would race the Worker dispatches in the shared concurrency group.
   workflow_dispatch:
     inputs:
       layers:
@@ -33,7 +31,7 @@ jobs:
     env:
       # Referenced through env in step conditions: the secrets context is not available in `if`
       R2_BUCKET: ${{ secrets.R2_BUCKET }}
-    timeout-minutes: 30
+    timeout-minutes: 12
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,6 +68,7 @@ jobs:
           fi
 
       - name: Probe and pack updated model layers
+        timeout-minutes: 6
         env:
           FEED_ASSET_BASE_URL: ${{ steps.asset_base.outputs.base }}
           FEED_PUBLIC_BASE_URL: ${{ secrets.FEED_PUBLIC_BASE_URL }}

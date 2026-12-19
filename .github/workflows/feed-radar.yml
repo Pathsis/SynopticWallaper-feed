@@ -1,10 +1,7 @@
 name: Pack Doppler Radar (RainViewer)
 
 on:
-  schedule:
-    # RainViewer publishes new composite frames roughly every 10 minutes.
-    # The script checks the latest timestamp first and skips stitching when unchanged.
-    - cron: "*/5 * * * *"
+  # Production scheduling is handled by Cloudflare Worker `synoptic-feed-cron`.
   workflow_dispatch:
     inputs:
       force:
@@ -25,7 +22,7 @@ jobs:
     env:
       # Referenced through env in step conditions: the secrets context is not available in `if`
       R2_BUCKET: ${{ secrets.R2_BUCKET }}
-    timeout-minutes: 12
+    timeout-minutes: 8
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -60,6 +57,7 @@ jobs:
           fi
 
       - name: Probe and stitch new radar frame
+        timeout-minutes: 4
         env:
           FEED_ASSET_BASE_URL: ${{ steps.asset_base.outputs.base }}
           FEED_PUBLIC_BASE_URL: ${{ secrets.FEED_PUBLIC_BASE_URL }}

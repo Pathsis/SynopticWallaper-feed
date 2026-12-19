@@ -37,9 +37,20 @@ export default {
       dispatchWorkflow(env, "feed-radar.yml", { force: "false" }),
     ];
     if (minute % 15 === 0) {
+      // Fast model layers every 15 minutes (HRRR hourly; typhoons only East Asia).
       jobs.push(
         dispatchWorkflow(env, "feed-models.yml", {
-          layers: "gfs,ecmwf,ecmwfmodel,hrrr,typhoons",
+          layers: "hrrr,typhoons",
+          regions: "east-asia,north-america,europe,oceania",
+          force: "false",
+        })
+      );
+    }
+    if (minute % 60 === 0) {
+      // GFS/ECMWF only cycle every 6 hours; probe once per hour to avoid upstream 503 storms.
+      jobs.push(
+        dispatchWorkflow(env, "feed-models.yml", {
+          layers: "gfs,ecmwf,ecmwfmodel",
           regions: "east-asia,north-america,europe,oceania",
           force: "false",
         })

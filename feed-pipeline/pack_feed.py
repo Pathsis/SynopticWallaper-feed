@@ -557,22 +557,30 @@ def ecmwf_bundle_path(run_dt: datetime, step_h: int) -> str:
     return f"{d}/{h}z/ifs/0p1/oper/{d}{h}0000-{step_h}h-oper-fc-sfc"
 
 
-def fetch_ecmwf_with_fallback(bundle_rel: str, byte_range: tuple[int, int] | None = None) -> bytes | None:
+_ECMWF_PROBE_CACHE: dict[str, tuple[datetime, int] | None] = {}
+
+
+def fetch_ecmwf_with_fallback(
+    bundle_rel: str,
+    byte_range: tuple[int, int] | None = None,
+    max_attempts: int = 2,
+    request_timeout: int = 20,
+) -> bytes | None:
     """Reads from CloudFront, then the regional S3 replica.
 
-    A bundle that is not published (403/404/410) returns None at once. The mirrors also throttle
-    anonymous clients on and off (HTTP 503 "SlowDown", 429); that is waited out a few times before
-    giving up, honouring Retry-After when the response carries it.
+    A bundle that is not published (403/404/410) returns None at once. The mirrors throttle
+    anonymous clients on and off (HTTP 503 "SlowDown", 429); bounded retries keep a single slow
+    upstream from blocking the shared radar/models workflow queue for many minutes.
     """
     headers = {"Range": f"bytes={byte_range[0]}-{byte_range[0] + byte_range[1] - 1}"} if byte_range else {}
-    for attempt in range(4):
+    for attempt in range(max_attempts):
         throttled = False
         for base in (ECMWF_CLOUDFRONT, ECMWF_S3):
             host = base.split("//", 1)[1].split("/", 1)[0]
             url = f"{base}/{bundle_rel}"
-            wait = 3.0 * (attempt + 1)
+            wait = min(6.0, 1.5 * (attempt + 1))
             try:
-                r = SESSION.get(url, headers=headers, timeout=60)
+                r = SESSION.get(url, headers=headers, timeout=request_timeout)
             except requests.RequestException as exc:
                 print(f"[ecmwf] {host}: {exc}")
                 throttled = True
@@ -587,12 +595,13 @@ def fetch_ecmwf_with_fallback(bundle_rel: str, byte_range: tuple[int, int] | Non
                 retry_after = r.headers.get("Retry-After")
                 if retry_after:
                     try:
-                        wait = min(20.0, max(1.0, float(retry_after)))
+                        wait = min(10.0, max(1.0, float(retry_after)))
                     except ValueError:
                         pass
         if not throttled:
             return None
-        time.sleep(wait)
+        if attempt + 1 < max_attempts:
+            time.sleep(wait)
     return None
 
 
@@ -649,26 +658,11 @@ def pack_ecmwf_layer(
     force: bool,
     region: str = DEFAULT_REGION,
 ) -> tuple[dict[str, Any] | None, list[Path], bool]:
-    base_hour = (now.hour // 6) * 6
-    newest_run = now.replace(hour=base_hour, minute=0, second=0, microsecond=0)
-    elapsed_h = (now - newest_run).total_seconds() / 3600.0
-    step_now = int(round(elapsed_h / 3.0) * 3)
-
-    found_run: datetime | None = None
-    found_base_step = 0
-    for back in range(7):
-        cand_run = newest_run - timedelta(hours=back * 6)
-        cand_step = min(144, max(0, step_now + back * 6))
-        bundle = ecmwf_bundle_path(cand_run, cand_step)
-        idx_bytes = fetch_ecmwf_with_fallback(f"{bundle}.index")
-        if idx_bytes is not None:
-            found_run = cand_run
-            found_base_step = cand_step
-            break
-
-    if found_run is None:
+    probed = _probe_ecmwf_run(now)
+    if probed is None:
         print(f"[ecmwf:{region}] No published ECMWF 0.1° run found; keeping existing")
         return existing_layer, [], False
+    found_run, found_base_step = probed
 
     version = f"{found_run.strftime('%Y%m%d_%H')}Z"
     steps_to_pack = [s for s in (found_base_step, found_base_step + 3, found_base_step + 6) if s <= 144]
@@ -734,17 +728,25 @@ def pack_ecmwf_layer(
 # ---------------------------------------------------------------------------
 
 def _probe_ecmwf_run(now: datetime) -> tuple[datetime, int] | None:
+    cache_key = now.strftime("%Y%m%d%H")
+    if cache_key in _ECMWF_PROBE_CACHE:
+        return _ECMWF_PROBE_CACHE[cache_key]
     base_hour = (now.hour // 6) * 6
     newest_run = now.replace(hour=base_hour, minute=0, second=0, microsecond=0)
     elapsed_h = (now - newest_run).total_seconds() / 3600.0
     step_now = max(0, int(round(elapsed_h / 3.0) * 3))
-    for back in range(7):
+    result: tuple[datetime, int] | None = None
+    for back in range(4):
         cand_run = newest_run - timedelta(hours=back * 6)
         cand_step = min(144, max(0, step_now + back * 6))
         bundle = ecmwf_bundle_path(cand_run, cand_step)
-        if fetch_ecmwf_with_fallback(f"{bundle}.index") is not None:
-            return cand_run, cand_step
-    return None
+        if fetch_ecmwf_with_fallback(
+            f"{bundle}.index", max_attempts=1, request_timeout=10
+        ) is not None:
+            result = (cand_run, cand_step)
+            break
+    _ECMWF_PROBE_CACHE[cache_key] = result
+    return result
 
 
 def pack_ecmwf_model_layer(
