@@ -40,8 +40,11 @@ except ImportError:
 try:
     import boto3
     from botocore.config import Config as BotoConfig
+    from botocore.exceptions import ClientError as BotoClientError
 except ImportError:
     boto3 = None
+    BotoConfig = None
+    BotoClientError = Exception
 
 # Legacy East Asia domain kept as the default region for old clients and direct fetchers.
 LON_MIN = 45.0
@@ -240,46 +243,94 @@ def http_get_bytes(url: str, byte_range: tuple[int, int | None] | None = None, t
     return r.content
 
 
+def r2_configured() -> bool:
+    return all(
+        os.environ.get(k, "").strip()
+        for k in ("R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
+    )
+
+
+def r2_client():
+    if boto3 is None:
+        raise RuntimeError("boto3 is required for R2 access")
+    return boto3.client(
+        "s3",
+        endpoint_url=os.environ.get("R2_ENDPOINT", "").strip(),
+        aws_access_key_id=os.environ.get("R2_ACCESS_KEY_ID", "").strip(),
+        aws_secret_access_key=os.environ.get("R2_SECRET_ACCESS_KEY", "").strip(),
+        region_name="auto",
+        config=BotoConfig(
+            signature_version="s3v4",
+            connect_timeout=10,
+            read_timeout=30,
+            retries={"max_attempts": 3, "mode": "standard"},
+        ),
+    )
+
+
+def load_remote_json(rel_key: str, state_url: str | None) -> dict[str, Any] | None:
+    """Reads an existing manifest directly from R2 (bypassing the CDN cache).
+
+    Returns None only when the object genuinely does not exist (first initialisation).
+    Network/5xx/credential errors abort instead of silently synthesising an empty manifest.
+    """
+    if r2_configured():
+        bucket = os.environ.get("R2_BUCKET", "").strip()
+        try:
+            response = r2_client().get_object(Bucket=bucket, Key=rel_key)
+            raw = response["Body"].read()
+        except BotoClientError as exc:
+            error = exc.response.get("Error", {}) if hasattr(exc, "response") else {}
+            code = str(error.get("Code", ""))
+            status = (exc.response.get("ResponseMetadata", {}) if hasattr(exc, "response") else {}).get("HTTPStatusCode")
+            if code in ("NoSuchKey", "404", "NotFound") or status == 404:
+                return None
+            raise RuntimeError(f"R2 read failed for {rel_key}: {exc}") from exc
+        except Exception as exc:
+            raise RuntimeError(f"R2 read failed for {rel_key}: {exc}") from exc
+        print(f"[state] Loaded remote s3://{bucket}/{rel_key} directly from R2")
+        return json.loads(raw.decode("utf-8"))
+    if state_url:
+        url = state_url.rstrip("/") + "/" + rel_key.lstrip("/")
+        try:
+            r = SESSION.get(url, timeout=15)
+        except requests.RequestException as exc:
+            raise RuntimeError(f"State URL read failed for {url}: {exc}") from exc
+        if r.status_code == 404:
+            return None
+        if r.status_code != 200:
+            raise RuntimeError(f"State URL {url} returned HTTP {r.status_code}")
+        print(f"[state] Loaded remote manifest from {url}")
+        return r.json()
+    return None
+
+
 def load_existing_region_manifest(
     out_dir: Path,
     state_url: str | None,
     region: str,
     root_manifest: dict[str, Any],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any] | None, bool]:
     rel = region_manifest_rel(region)
-    if state_url:
-        url = state_url.rstrip("/") + "/" + rel
-        try:
-            r = SESSION.get(url, timeout=15)
-            if r.status_code == 200:
-                print(f"[state] Loaded remote region manifest from {url}")
-                return r.json()
-        except Exception as exc:
-            print(f"[state] Remote region manifest unavailable ({exc}); checking local")
+    remote = load_remote_json(rel, state_url)
+    if remote is not None:
+        return remote, True
     local_file = out_dir / rel
     if local_file.exists():
         print(f"[state] Loaded local region manifest from {local_file}")
-        return json.loads(local_file.read_text(encoding="utf-8"))
-    if region == DEFAULT_REGION and isinstance(root_manifest.get("layers"), dict):
-        return {"schemaVersion": 2, "region": region, "layers": copy.deepcopy(root_manifest["layers"])}
-    return {"schemaVersion": 2, "region": region, "layers": {}}
+        return json.loads(local_file.read_text(encoding="utf-8")), True
+    return None, False
 
 
-def load_existing_manifest(out_dir: Path, state_url: str | None) -> dict[str, Any]:
-    if state_url:
-        manifest_url = state_url.rstrip("/") + "/manifest.json"
-        try:
-            r = SESSION.get(manifest_url, timeout=15)
-            if r.status_code == 200:
-                print(f"[state] Loaded remote manifest from {manifest_url}")
-                return r.json()
-        except Exception as exc:
-            print(f"[state] Remote manifest unavailable ({exc}); checking local")
+def load_existing_manifest(out_dir: Path, state_url: str | None) -> tuple[dict[str, Any] | None, bool]:
+    remote = load_remote_json("manifest.json", state_url)
+    if remote is not None:
+        return remote, True
     local_file = out_dir / "manifest.json"
     if local_file.exists():
         print(f"[state] Loaded local manifest from {local_file}")
-        return json.loads(local_file.read_text(encoding="utf-8"))
-    return {"schemaVersion": 1, "layers": {}}
+        return json.loads(local_file.read_text(encoding="utf-8")), True
+    return None, False
 
 
 # ---------------------------------------------------------------------------
@@ -702,9 +753,16 @@ def pack_ecmwf_layer(
     rel_dir = Path("ecmwf") / region / version
     (out_dir / rel_dir).mkdir(parents=True, exist_ok=True)
     written_files: list[Path] = []
-    frames_meta: list[dict[str, Any]] = []
+    frames_by_step: dict[int, dict[str, Any]] = {}
+    same_version = bool(existing_layer and existing_layer.get("version") == version)
+    if same_version:
+        for frame in (existing_layer or {}).get("frames", []):
+            if isinstance(frame, dict) and frame.get("stepHours") in steps_to_pack:
+                frames_by_step[int(frame["stepHours"])] = frame
 
     for step_h in steps_to_pack:
+        if step_h in frames_by_step and not force:
+            continue
         bundle = ecmwf_bundle_path(found_run, step_h)
         idx_bytes = fetch_ecmwf_with_fallback(f"{bundle}.index")
         if idx_bytes is None:
@@ -723,17 +781,21 @@ def pack_ecmwf_layer(
         dst.write_bytes(gz_bytes)
         written_files.append(dst)
         valid_dt = found_run + timedelta(hours=step_h)
-        frames_meta.append({
+        frames_by_step[step_h] = {
             "stepHours": step_h,
             "validUtc": iso_utc(valid_dt),
             "file": rel_path,
             "bytes": len(gz_bytes),
-        })
+        }
         print(f"[ecmwf:{region}] Packed {rel_path} ({len(gz_bytes) // 1024} KB)")
 
-    if not frames_meta:
-        print(f"[ecmwf:{region}] Could not pack any step of {version}; keeping existing")
+    missing = [s for s in steps_to_pack if s not in frames_by_step]
+    if missing:
+        print(f"[ecmwf:{region}] Incomplete run {version}, missing steps {missing}; keeping existing layer")
+        for f in written_files:
+            f.unlink(missing_ok=True)
         return existing_layer, [], False
+    frames_meta = [frames_by_step[s] for s in steps_to_pack]
 
     next_expected = found_run + timedelta(hours=14, minutes=30)
     layer_obj = {
@@ -804,11 +866,18 @@ def pack_ecmwf_model_layer(
     rel_dir = Path("ecmwf") / region / version
     (out_dir / rel_dir).mkdir(parents=True, exist_ok=True)
     written_files: list[Path] = []
-    frames_meta: list[dict[str, Any]] = []
+    frames_by_step: dict[int, dict[str, Any]] = {}
+    same_version = bool(existing_layer and existing_layer.get("version") == version)
+    if same_version:
+        for frame in (existing_layer or {}).get("frames", []):
+            if isinstance(frame, dict) and frame.get("stepHours") in steps_to_pack:
+                frames_by_step[int(frame["stepHours"])] = frame
     bounds_tuple = region_bounds_tuple(region)
     needed_params = ("2t", "msl", "10u", "10v", "tprate")
 
     for step_h in steps_to_pack:
+        if step_h in frames_by_step and not force:
+            continue
         bundle = ecmwf_bundle_path(found_run, step_h)
         idx_bytes = fetch_ecmwf_with_fallback(f"{bundle}.index")
         if idx_bytes is None:
@@ -850,16 +919,21 @@ def pack_ecmwf_model_layer(
         dst.write_bytes(png_bytes)
         written_files.append(dst)
         valid_dt = found_run + timedelta(hours=step_h)
-        frames_meta.append({
+        frames_by_step[step_h] = {
             "stepHours": step_h,
             "validUtc": iso_utc(valid_dt),
             "file": rel_path,
             "bytes": len(png_bytes),
-        })
+        }
         print(f"[ecmwfModel:{region}] Packed {rel_path} ({len(png_bytes) // 1024} KB)")
 
-    if not frames_meta:
+    missing = [s for s in steps_to_pack if s not in frames_by_step]
+    if missing:
+        print(f"[ecmwfModel:{region}] Incomplete run {version}, missing steps {missing}; keeping existing layer")
+        for f in written_files:
+            f.unlink(missing_ok=True)
         return existing_layer, [], False
+    frames_meta = [frames_by_step[s] for s in steps_to_pack]
 
     next_expected = found_run + timedelta(hours=14, minutes=30)
     layer_obj = {
@@ -902,13 +976,17 @@ MRMS_PREFIX = "CONUS/MergedReflectivityQCComposite_00.50"
 
 
 def mrms_list_recent(now: datetime) -> list[tuple[int, str]]:
-    date_str = now.strftime("%Y%m%d")
-    url = f"{MRMS_BUCKET}/?list-type=2&prefix={MRMS_PREFIX}/{date_str}/&max-keys=1000"
-    xml = http_get_bytes(url, timeout=20).decode("utf-8", errors="replace")
-    keys = re.findall(r"<Key>(.*?)</Key>", xml)
+    # Include the previous UTC day so the 00:00-00:35 window can still select frames from
+    # 23:30/23:40/23:50 of the previous day instead of publishing 0-1 frames.
+    dates = [now.strftime("%Y%m%d"), (now - timedelta(days=1)).strftime("%Y%m%d")]
+    keys: list[str] = []
+    for date_str in dates:
+        url = f"{MRMS_BUCKET}/?list-type=2&prefix={MRMS_PREFIX}/{date_str}/&max-keys=1000"
+        xml = http_get_bytes(url, timeout=20).decode("utf-8", errors="replace")
+        keys.extend(re.findall(r"<Key>(.*?)</Key>", xml))
     entries: list[tuple[int, str]] = []
     pat = re.compile(r"_(\d{8})-(\d{6})\.grib2\.gz$")
-    for key in keys:
+    for key in set(keys):
         m = pat.search(key)
         if not m:
             continue
@@ -929,6 +1007,26 @@ def mrms_list_recent(now: datetime) -> list[tuple[int, str]]:
         pick = candidates[-1] if candidates else entries[0]
         chosen[pick[0]] = pick
     return [chosen[t] for t in sorted(chosen)]
+
+
+def _mercator_y(lat_deg: float) -> float:
+    return math.log(math.tan(math.pi / 4.0 + math.radians(lat_deg) / 2.0))
+
+
+def warp_equirect_rows_to_mercator(dbz_north_first: np.ndarray, lat_top: float, lat_bottom: float, out_rows: int) -> np.ndarray:
+    """Resamples a north-first equirectangular row grid to equal Mercator-y rows for canvas drawing."""
+    src_rows = dbz_north_first.shape[0]
+    if src_rows <= 1 or out_rows <= 1 or abs(lat_top - lat_bottom) < 1e-9:
+        return dbz_north_first
+    top = _mercator_y(lat_top)
+    bottom = _mercator_y(lat_bottom)
+    merc = np.linspace(top, bottom, out_rows)
+    lats = np.degrees(2.0 * np.arctan(np.exp(merc)) - math.pi / 2.0)
+    rows = np.clip((lat_top - lats) / (lat_top - lat_bottom) * (src_rows - 1), 0.0, src_rows - 1.0)
+    r0 = np.floor(rows).astype(np.int32)
+    r1 = np.minimum(r0 + 1, src_rows - 1)
+    frac = (rows - r0).astype(np.float32)[:, None]
+    return (dbz_north_first[r0] * (1.0 - frac) + dbz_north_first[r1] * frac).astype(np.float32)
 
 
 def colorize_mrms_reflectivity(dbz: np.ndarray) -> np.ndarray:
@@ -956,8 +1054,11 @@ def pack_mrms_frame_png(raw_gz: bytes) -> bytes | None:
     out_rows, out_cols = 1251, 2950  # 25° x 59° at 0.02° sampling
     if row0 < 0 or col0 < 0 or row0 + out_rows * 2 > vals.shape[0] or col0 + out_cols * 2 > vals.shape[1]:
         raise RuntimeError(f"MRMS grid {vals.shape} does not cover US crop (row0={row0}, col0={col0})")
-    sub = vals[row0 : row0 + out_rows * 2 : 2, col0 : col0 + out_cols * 2 : 2]
-    rgba = colorize_mrms_reflectivity(sub.astype(np.float32))
+    sub = vals[row0 : row0 + out_rows * 2 : 2, col0 : col0 + out_cols * 2 : 2].astype(np.float32)
+    lat_top = north_lat - row0 * dj
+    lat_bottom = lat_top - (out_rows - 1) * (2.0 * dj)
+    warped = warp_equirect_rows_to_mercator(sub, lat_top, lat_bottom, 1086)
+    rgba = colorize_mrms_reflectivity(warped)
     img = Image.fromarray(rgba, mode="RGBA").resize((2560, 1086), Image.BILINEAR)
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
@@ -1129,7 +1230,7 @@ def _hrrr_sample(vals: np.ndarray, cols: np.ndarray, rows: np.ndarray) -> np.nda
     return out.astype(np.float32)
 
 
-def hrrr_target_grid() -> tuple[np.ndarray, np.ndarray]:
+def hrrr_target_grid() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     nx = int(round((HRRR_BOUNDS["lonMax"] - HRRR_BOUNDS["lonMin"]) / 0.03)) + 1
     ny = int(round((HRRR_BOUNDS["latMax"] - HRRR_BOUNDS["latMin"]) / 0.03)) + 1
     lons = np.linspace(HRRR_BOUNDS["lonMin"], HRRR_BOUNDS["lonMax"], nx)
@@ -1140,7 +1241,18 @@ def hrrr_target_grid() -> tuple[np.ndarray, np.ndarray]:
     x0, y0 = _hrrr_xy(np.array([HRRR_LON1]), np.array([HRRR_LAT1]))
     cols = (x - float(x0[0])) / HRRR_DX
     rows = (y - float(y0[0])) / HRRR_DX
-    return cols, rows
+    return cols, rows, lon2d, lat2d
+
+
+def rotate_hrrr_winds_to_earth(u_grid: np.ndarray, v_grid: np.ndarray, lon_deg: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rotates HRRR Lambert grid-relative wind components into earth east/north components."""
+    n = math.sin(math.radians(HRRR_STD_LAT))
+    theta = n * np.radians(lon_deg - HRRR_LOV)
+    cos_t = np.cos(theta)
+    sin_t = np.sin(theta)
+    u_earth = u_grid * cos_t + v_grid * sin_t
+    v_earth = -u_grid * sin_t + v_grid * cos_t
+    return u_earth.astype(np.float32), v_earth.astype(np.float32)
 
 
 def _probe_hrrr_cycle(now: datetime) -> tuple[datetime, str] | None:
@@ -1174,14 +1286,14 @@ def pack_hrrr_layer(
     run_dt, base_url = probed
     # v2 suffix forces clients and R2 paths to refresh the earlier HRRR frames that had
     # out-of-native-grid zero-fill artifacts in the southeast/east corners.
-    version = run_dt.strftime("%Y%m%d_%H") + "v2"
+    version = run_dt.strftime("%Y%m%d_%H") + "v3"
     if not force and existing_layer and existing_layer.get("version") == version and all(
         f in [fr.get("stepHours") for fr in existing_layer.get("frames", [])] for f in HRRR_FHRS
     ):
         print(f"[hrrr] Already up to date at {version}; skipping")
         return existing_layer, [], False
     print(f"[hrrr] Packing {version} fhrs {HRRR_FHRS}")
-    cols, rows = hrrr_target_grid()
+    cols, rows, lon2d, lat2d = hrrr_target_grid()
     (out_dir / "hrrr" / version).mkdir(parents=True, exist_ok=True)
     written_files: list[Path] = []
     frames_meta: list[dict[str, Any]] = []
@@ -1206,11 +1318,12 @@ def pack_hrrr_layer(
             if float(np.mean(msl)) < 2000.0:
                 msl = msl * 100.0
             zeros = np.zeros_like(temp_k, dtype=np.float32)
+            u_earth, v_earth = rotate_hrrr_winds_to_earth(fields["UGRD"], fields["VGRD"], lon2d[::-1, :])
             png_bytes = encode_gfs_3panel_png(
                 temp_k=temp_k,
                 pres_pa=msl,
-                u_ms=fields["UGRD"],
-                v_ms=fields["VGRD"],
+                u_ms=u_earth,
+                v_ms=v_earth,
                 refc_dbz=fields["REFC"],
                 prate_kg=fields["PRATE"],
                 pm25_ugm3=zeros,
@@ -1333,7 +1446,11 @@ def pack_dwd_rv_frame_png(h5_bytes: bytes) -> bytes | None:
         dbz[r0 + 1, c0 + 1] * fr * fc
     )
     sample = np.where(valid, sample, -99.0).astype(np.float32)
-    rgba = colorize_mrms_reflectivity(sample)[::-1, :]
+    north_first = sample[::-1, :]
+    warped = warp_equirect_rows_to_mercator(
+        north_first, DWD_BOUNDS["latMax"], DWD_BOUNDS["latMin"], north_first.shape[0]
+    )
+    rgba = colorize_mrms_reflectivity(warped)
     img = Image.fromarray(rgba, mode="RGBA")
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
@@ -1511,6 +1628,10 @@ def pack_radar_layer(
             })
             print(f"[radar:{slot_id}] Stitched {rel_path} ({len(png_bytes) // 1024} KB)")
         if not frames_meta:
+            # Keep the previously published slot rather than dropping it from the manifest.
+            if slot_id in existing_regions:
+                print(f"[radar:{slot_id}] No new frames; keeping existing slot metadata")
+                region_objs.append(existing_regions[slot_id])
             continue
         region_objs.append({
             "id": slot_id,
@@ -1654,14 +1775,21 @@ def pack_typhoons_layer(
     ][:4]
 
     tracks = []
+    failed_tracks = 0
     for tid in active_ids:
         try:
             view_raw = http_get_bytes(f"{NMC_TYPHOON_VIEW}{tid}", timeout=12).decode("utf-8", errors="replace")
             parsed = parse_nmc_view(view_raw)
             if parsed:
                 tracks.append(parsed)
+            else:
+                failed_tracks += 1
         except Exception as exc:
+            failed_tracks += 1
             print(f"[typhoons] Failed fetching track {tid}: {exc}")
+    if active_ids and failed_tracks > 0:
+        print(f"[typhoons] Incomplete active track fetch ({failed_tracks} failed); keeping existing layer")
+        return existing_layer, [], False
 
     payload = json.dumps(tracks, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()[:12]
@@ -1701,22 +1829,15 @@ def upload_to_r2(out_dir: Path, files: list[Path]) -> None:
     if boto3 is None:
         raise RuntimeError("boto3 is required for R2 upload")
 
-    client = boto3.client(
-        "s3",
-        endpoint_url=endpoint,
-        aws_access_key_id=access_key,
-        aws_secret_access_key=secret_key,
-        region_name="auto",
-        config=BotoConfig(signature_version="s3v4"),
-    )
+    client = r2_client()
 
     # Upload immutable versioned assets first, then manifest.json / gfs_latest.json last (atomic flip)
     def sort_key(p: Path) -> int:
-        return 1 if p.name in ("manifest.json", "gfs_latest.json") else 0
+        return 1 if p.name in ("manifest.json", "gfs_latest.json", RETENTION_FILE) else 0
 
     for file_path in sorted(files, key=sort_key):
         rel_key = file_path.relative_to(out_dir).as_posix()
-        is_manifest = file_path.name in ("manifest.json", "gfs_latest.json")
+        is_manifest = file_path.name in ("manifest.json", "gfs_latest.json", RETENTION_FILE)
         if file_path.suffix == ".json":
             content_type = "application/json; charset=utf-8"
         elif file_path.suffix == ".png":
@@ -1913,7 +2034,8 @@ def main() -> int:
     state_url = args.state_url.strip() or None
     asset_base = os.environ.get("FEED_ASSET_BASE_URL", "")
 
-    root_manifest = load_existing_manifest(out_dir, state_url)
+    loaded_root, root_existed = load_existing_manifest(out_dir, state_url)
+    root_manifest = copy.deepcopy(loaded_root) if loaded_root is not None else {"schemaVersion": 1, "layers": {}}
     previous_manifest = copy.deepcopy(root_manifest)
     root_regions = copy.deepcopy(root_manifest.get("regions")) if isinstance(root_manifest.get("regions"), dict) else {}
     changed_files: list[Path] = []
@@ -1935,7 +2057,14 @@ def main() -> int:
         if region not in REGIONS:
             print(f"[manifest] Unknown region {region!r}; skipping", file=sys.stderr)
             continue
-        region_manifest = load_existing_region_manifest(out_dir, state_url, region, root_manifest)
+        loaded_region, region_existed = load_existing_region_manifest(out_dir, state_url, region, root_manifest)
+        if loaded_region is not None:
+            region_manifest = loaded_region
+        else:
+            region_manifest = {"schemaVersion": 2, "region": region, "layers": {}}
+            if region == DEFAULT_REGION and isinstance(root_manifest.get("layers"), dict):
+                # Legacy migration: first v2 shard seeds from the old top-level East Asia layers.
+                region_manifest["layers"] = copy.deepcopy(root_manifest["layers"])
         layers = region_manifest.setdefault("layers", {})
         region_changed = False
         for cli_name, manifest_key, fn in runners:
@@ -1956,7 +2085,8 @@ def main() -> int:
                 print(f"[{cli_name}:{region}] ERROR: {exc}", file=sys.stderr)
 
         shard_path = out_dir / region_manifest_rel(region)
-        if region_changed or not shard_path.exists():
+        shard_changed = region_changed or not region_existed
+        if shard_changed:
             region_manifest["schemaVersion"] = 2
             region_manifest["region"] = region
             region_manifest["label"] = REGIONS[region]["label"]
@@ -1975,33 +2105,36 @@ def main() -> int:
         if region == DEFAULT_REGION:
             # Legacy clients read only the top-level East Asia layers.
             root_manifest["layers"] = copy.deepcopy(region_manifest.get("layers", {}))
-        print(f"[manifest] Region {region}: {'updated' if region_changed else 'unchanged'}")
+        print(f"[manifest] Region {region}: {'updated' if shard_changed else 'unchanged'}")
 
     root_manifest["schemaVersion"] = 2
-    root_manifest["generatedAt"] = iso_utc(now)
     root_manifest["defaultRegion"] = DEFAULT_REGION
     root_manifest["regions"] = root_regions
+    # The root manifest only changes when the region index or legacy East-Asia mirror changes.
+    # A radar/model update inside a non-default shard must not invalidate every client's root ETag.
     root_changed = (
-        any_changed
-        or not (out_dir / "manifest.json").exists()
+        not root_existed
         or previous_manifest.get("schemaVersion") != 2
+        or previous_manifest.get("defaultRegion") != DEFAULT_REGION
         or previous_manifest.get("regions") != root_regions
         or previous_manifest.get("layers") != root_manifest.get("layers")
     )
-
-    marker = out_dir.parent / ".feed_changed"
-    marker.unlink(missing_ok=True)
-
     if root_changed:
+        root_manifest["generatedAt"] = iso_utc(now)
         manifest_path = out_dir / "manifest.json"
         published_manifest = apply_asset_base(root_manifest, asset_base)
         manifest_path.write_text(json.dumps(published_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         changed_files.append(manifest_path)
+
+    marker = out_dir.parent / ".feed_changed"
+    marker.unlink(missing_ok=True)
+
+    if any_changed or root_changed or changed_files:
         if args.prune:
             retention_path = prune_unreferenced_files(out_dir, root_manifest, previous_manifest=previous_manifest)
             changed_files.append(retention_path)
         marker.write_text("1", encoding="utf-8")
-        print(f"[manifest] Updated {manifest_path} ({len(changed_files)} file(s) staged)")
+        print(f"[manifest] Staged {len(changed_files)} file(s)")
         if args.upload:
             upload_to_r2(out_dir, changed_files)
     else:
