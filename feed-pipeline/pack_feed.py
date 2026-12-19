@@ -146,13 +146,19 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
     ],
     "southeast-asia": [
         {
-            # z=3, x=6..7, y=3..4: Indochina + Malay Archipelago + Philippines at 1024x1024.
-            # Same effective ~0.088 deg/px resolution as the downsampled East Asia z4 slot but only
-            # 4 tiles, and covers everything south to Indonesia/Timor and north to 40.98N.
-            "id": "southeast-asia",
-            "bounds": {"lonMin": 90.0, "lonMax": 180.0, "latMin": -40.979898, "latMax": 40.979898},
-            "zoom": 3, "xMin": 6, "xMax": 7, "yMin": 3, "yMax": 4,
-        }
+            # z=5, x=24..27, y=13..16: Indochina, Malaysia/Singapore, Indonesia west/central and the
+            # Philippines at 2048x2048 (server resolution ~2.4 km/px; client samples to 1024x1024).
+            # Dedicated high-resolution SE Asia slice (~4.9 km/px effective, 2x sharper than old z3).
+            "id": "southeast-asia-west",
+            "bounds": {"lonMin": 90.0, "lonMax": 135.0, "latMin": -11.178402, "latMax": 31.952162},
+            "zoom": 5, "xMin": 24, "xMax": 27, "yMin": 13, "yMax": 16,
+        },
+        {
+            # z=5, x=28, y=13..16: Papua / far-east Indonesia at 512x2048.
+            "id": "southeast-asia-east",
+            "bounds": {"lonMin": 135.0, "lonMax": 146.25, "latMin": -11.178402, "latMax": 31.952162},
+            "zoom": 5, "xMin": 28, "xMax": 28, "yMin": 13, "yMax": 16,
+        },
     ],
 }
 
