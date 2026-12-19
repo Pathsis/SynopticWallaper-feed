@@ -81,6 +81,12 @@ REGIONS: dict[str, dict[str, Any]] = {
         # (including Indonesia south of the equator).
         "bounds": {"lonMin": 88.0, "lonMax": 146.0, "latMin": -30.0, "latMax": 26.0},
     },
+    "mediterranean": {
+        "id": "mediterranean",
+        "label": "Mediterranean",
+        # Southern Europe, the Levant/Turkey and coastal North Africa (south to 22N).
+        "bounds": {"lonMin": -12.0, "lonMax": 42.0, "latMin": 22.0, "latMax": 46.0},
+    },
 }
 # Production deployment configuration (see README.md / feed-pipeline/README.md).
 # Secrets are supplied only by GitHub Actions repository secrets; never put secret keys here.
@@ -161,6 +167,20 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
             "id": "southeast-asia-east",
             "bounds": {"lonMin": 135.0, "lonMax": 146.25, "latMin": -11.178402, "latMax": 31.952162},
             "zoom": 5, "xMin": 28, "xMax": 28, "yMin": 13, "yMax": 16,
+        },
+    ],
+    "mediterranean": [
+        # The Europe z5 slots already cover the whole Mediterranean basin down to 21.94N.
+        # Reusing the same slot IDs/paths lets both manifests share the same immutable frames.
+        {
+            "id": "europe-west",
+            "bounds": {"lonMin": -22.5, "lonMax": 22.5, "latMin": 21.943046, "latMax": 66.513260},
+            "zoom": 5, "xMin": 14, "xMax": 17, "yMin": 8, "yMax": 13,
+        },
+        {
+            "id": "europe-east",
+            "bounds": {"lonMin": 11.25, "lonMax": 56.25, "latMin": 21.943046, "latMax": 66.513260},
+            "zoom": 5, "xMin": 17, "xMax": 20, "yMin": 8, "yMax": 13,
         },
     ],
 }
@@ -1836,11 +1856,21 @@ def pack_radar_layer(
             if not force and ts in existing_frames and existing_frames[ts].get("file"):
                 frames_meta.append(existing_frames[ts])
                 continue
+            dst = out_dir / rel_path
+            if dst.exists() and dst.stat().st_size > 500:
+                # Another region (e.g. Mediterranean sharing europe-west/east slots) already
+                # stitched this immutable timestamp in the same run.
+                frames_meta.append({
+                    "time": ts,
+                    "validUtc": iso_utc(datetime.fromtimestamp(ts, tz=timezone.utc)),
+                    "file": rel_path,
+                    "bytes": dst.stat().st_size,
+                })
+                continue
             png_bytes = stitch_rainviewer_frame(host, item["path"], slot)
             if png_bytes is None:
                 print(f"[radar:{slot_id}] Incomplete tile batch for {ts}; skipping frame")
                 continue
-            dst = out_dir / rel_path
             dst.write_bytes(png_bytes)
             written_files.append(dst)
             frames_meta.append({
@@ -2239,7 +2269,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--regions",
-        default=os.environ.get("FEED_REGIONS", "east-asia,north-america,europe,oceania,southeast-asia"),
+        default=os.environ.get("FEED_REGIONS", "east-asia,north-america,europe,oceania,southeast-asia,mediterranean"),
         help="Comma-separated region ids to pack: east-asia,north-america",
     )
     parser.add_argument("--out-dir", default="dist", help="Local output directory")

@@ -11,7 +11,7 @@ on:
         required: true
       regions:
         description: "Region shards to check/pack (comma-separated)"
-        default: "east-asia,north-america,europe,oceania,southeast-asia"
+        default: "east-asia,north-america,europe,oceania,southeast-asia,mediterranean"
         required: true
       force:
         description: "Force repack even if version matches existing manifest"
@@ -78,11 +78,13 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
           LAYERS="${{ inputs.layers || 'gfs,ecmwf,ecmwfmodel,hrrr,typhoons' }}"
-          REGIONS="${{ inputs.regions || 'east-asia,north-america,europe,oceania,southeast-asia' }}"
-          case ",$REGIONS," in
-            *",southeast-asia,"*) ;;
-            *) REGIONS="$REGIONS,southeast-asia" ;;
-          esac
+          REGIONS="${{ inputs.regions || 'east-asia,north-america,europe,oceania,southeast-asia,mediterranean' }}"
+          for EXTRA in southeast-asia mediterranean; do
+            case ",$REGIONS," in
+              *",$EXTRA,"*) ;;
+              *) REGIONS="$REGIONS,$EXTRA" ;;
+            esac
+          done
           FORCE_FLAG=""
           if [ "${{ inputs.force }}" = "true" ]; then
             FORCE_FLAG="--force"
