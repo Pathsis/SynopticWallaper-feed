@@ -1,4 +1,19 @@
-# SynopticWeather 统一气象数据打包管线（原型）
+# SynopticWeather 统一气象数据打包管线
+
+> **当前生产配置（必须保留，供后续维护者/AI 了解）**
+>
+> - 生产 Feed 根地址：`https://feed.pathos.page`
+> - Cloudflare Account ID：`33c419b7cccaf4c20e6cbccdd5fa6314`
+> - R2 Bucket：`synopticwallaper-feed`（WNAM），自定义域 `feed.pathos.page`（zone `pathos.page`，CNAME `feed` 自动创建）
+> - R2 S3 Endpoint：`https://33c419b7cccaf4c20e6cbccdd5fa6314.r2.cloudflarestorage.com`
+> - R2 API Token 名称：`synopticwallaper-feed-upload`（Account API Token，权限仅 `对象读和写` + 绑定该 bucket）
+> - 密钥只保存在 `Pathsis/SynopticWallaper-feed` 的 GitHub Actions Secrets：`FEED_PUBLIC_BASE_URL`、`R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`；**不要把密钥写进仓库**
+> - 当前生产模式：`R2_BUCKET` 存在 → 两个 workflow 不上传 `feed-data` 分支，直接上传 R2；manifest/资产用相对路径，客户端以 `https://feed.pathos.page` 为根解析
+> - 区域：`east-asia`、`north-america`、`europe`、`oceania`；图层：`gfs`、`ecmwfTemp`、`ecmwfModel`、`hrrr`、`radar`、`radarUs`、`radarEu`、`typhoons`
+> - 方向不变量：所有 3-panel 模型 PNG 与雷达 PNG 都是北在上（row 0 = 北）；HRRR/DWD 采样后需 `[::-1, :]` 翻转；大洋洲西槽位南界 `-55.776573`
+> - 2026-12-19 已实测：`https://feed.pathos.page/manifest.json` 和四区分片、HRRR、MRMS、DWD、RainViewer 资产均 200；App 默认 Feed URL 已切到该域名
+
+
 
 本目录包含一套面向 **GitHub Actions + CDN** 的统一气象数据探测与打包原型，输出与 Android 客户端 `WeatherField`、`EcmwfTemperature`、`WeatherRepository`、`TyphoonTrackRepository` 完全字节兼容的数据包与 `manifest.json`。
 
@@ -24,7 +39,11 @@
 | :--- | :--- | :--- | :--- |
 | `gfs` | NOAA GFS 0.25° + GEFS PM2.5（AWS S3） | 每日 4 次（`00Z/06Z/12Z/18Z` 后 3.5–5h） | 按区域裁剪（东亚 / 北美）并写入 `gfs/<region>/<cycle>/`；先 `HEAD` 探测 `.idx`，有新起报时打包 `f000..f012` 3-Panel RGB PNG；`gfs_latest.json` 保留为东亚旧客户端兼容 |
 | `ecmwfTemp` | ECMWF Open Data 0.1° `2t` | 每日 4 次（滞后 6–8h） | 按区域裁剪并写入 `ecmwf/<region>/<run>/`，仅 Range 拉取 `2t` 打包为 `ECM1`（文件头写入该区域 bounds） |
-| `radar` | RainViewer 多普勒雷达（东亚原型槽位） | 约每 10 分钟 1 帧 | 对比 `past[-1].time`；仅拼接新增的观测帧（12 张 512px 瓦片 → 1 张 PNG），客户端只需增量下最新 1 帧。清单同时在 `layers.radar.source` 与 `layers.radar.regions[]` 预留区域雷达切换位（`id`/`source`/`bounds`/`frames`/`nextExpectedAt`），后续可追加 `us` → `noaa-mrms`、`global` → `gfs-refc` 等合规源；旧客户端继续读取顶层 `frames`/`bounds` |
+| `radar` | RainViewer 多普勒雷达（按区域多槽位：东亚 z4；北美东西/欧洲东西/大洋洲东西 z5） | 约每 10 分钟 | 对比 `past[-1].time`，拼接新增帧；`layers.radar.regions[]` 含 `id/source/bounds/frames/nextExpectedAt` |
+| `radarUs` | NOAA MRMS CONUS 组合反射率 | 约 4–6 分钟 | `radar/north-america-us/<ts>.png`，北在上 RGBA PNG |
+| `radarEu` | DWD RADOLAN WN 中欧雷达 | 约 5 分钟 | `radar/europe-dwd/<ts>.png`，北在上 RGBA PNG（`pack_dwd_rv_frame_png` 末尾翻转） |
+| `ecmwfModel` | ECMWF Open Data 0.1° 全要素（2t/msl/10u/10v/tprate） | 每日 4 次 | `ecmwf/<region>/<run>/step_XXX.field.png` 3-panel PNG |
+| `hrrr` | NOAA HRRR 3 km CONUS 全要素 | 每小时 | `hrrr/<run>/f{000..002}.png`，采样南→北后翻转输出北在上 |
 | `typhoons` | 中央气象台台风网 | 每 1–3 小时（有台风时 30 分钟） | 对比 JSON 内容哈希，无变化不上传 |
 
 ## 客户端如何配合（UnifiedFeedClient）
@@ -37,4 +56,4 @@
 
 ## 区域分片
 
-根 `manifest.json` 仅索引 `regions/<region>/manifest.json`；各区域分片只包含本区域图层元数据与资产。当前支持 `east-asia` 与 `north-america`，可通过 `--regions east-asia,north-america`（或 `FEED_REGIONS`）选择打包区域；欧洲 / 大洋洲仅预留客户端区域目录与雷达槽位。
+根 `manifest.json` 仅索引 `regions/<region>/manifest.json`；各区域分片只包含本区域图层元数据与资产。当前支持 `east-asia`、`north-america`、`europe`、`oceania` 四个分片，可通过 `--regions east-asia,north-america,europe,oceania` 选择打包区域。南亚/东南亚是客户端取景子区，复用 `east-asia` 分片，不单独打包。

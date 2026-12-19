@@ -2,62 +2,86 @@
 
 Public pipeline repository for the **SynopticWeather / SynopticWallaper** Android live wallpaper.
 GitHub Actions pack upstream weather data into an app-ready CDN feed: a `manifest.json` plus
-immutable, versioned assets. No server runs; GitHub-hosted runners publish everything to the
-`feed-data` branch of this repository (or to Cloudflare R2 when the R2 secrets are configured).
+immutable, versioned assets.
+
+## Production deployment (Cloudflare R2 — active)
+
+The production feed is served from **`https://feed.pathos.page`**. The Android app's built-in
+default feed URL is this address. The legacy `https://pathsis.github.io/SynopticWallaper-feed`
+and jsDelivr `@feed-data` URLs are only kept as migration fallbacks.
+
+| Item | Value |
+| :--- | :--- |
+| Cloudflare account ID | `33c419b7cccaf4c20e6cbccdd5fa6314` |
+| R2 bucket | `synopticwallaper-feed` (WNAM) |
+| Public custom domain | `https://feed.pathos.page` (CNAME `feed` → bucket in zone `pathos.page`) |
+| S3 API endpoint | `https://33c419b7cccaf4c20e6cbccdd5fa6314.r2.cloudflarestorage.com` |
+| S3 bucket path | `s3://synopticwallaper-feed/` |
+| R2 API token | Account API token `synopticwallaper-feed-upload`, Object Read & Write, scoped to `synopticwallaper-feed` only |
+| Public cache policy | versioned assets `public, max-age=604800, immutable`; manifests `public, max-age=60` |
+
+R2 credentials are stored **only** as GitHub Actions repository secrets in
+`Pathsis/SynopticWallaper-feed` — never commit secret keys to this repo:
+
+- `FEED_PUBLIC_BASE_URL` = `https://feed.pathos.page`
+- `R2_ENDPOINT` = `https://33c419b7cccaf4c20e6cbccdd5fa6314.r2.cloudflarestorage.com`
+- `R2_BUCKET` = `synopticwallaper-feed`
+- `R2_ACCESS_KEY_ID`
+- `R2_SECRET_ACCESS_KEY`
+
+When `R2_BUCKET` is present, both workflows skip loading/publishing the `feed-data` branch and
+upload changed files to R2 with the right `Content-Type` and `Cache-Control`. Existing manifests
+are read back from `FEED_PUBLIC_BASE_URL` (`--state-url`), so unchanged layers are not repacked.
+Manifests use relative asset paths, which clients resolve against the feed root.
+
+### Publishing / refreshing manually
+
+Workflows:
+
+- `.github/workflows/feed-models.yml` — `gfs,ecmwf,ecmwfmodel,hrrr,typhoons`; regions
+  `east-asia,north-america,europe,oceania`; cron `24,54 * * * *`.
+- `.github/workflows/feed-radar.yml` — `radar,radarus,radareu`; all four regions; cron `*/5 * * * *`.
+
+Dispatch with the GitHub REST API (token available from `git credential fill`) or from the
+Actions tab. Use `force=true` to repack even when the upstream version is unchanged:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+  https://api.github.com/repos/Pathsis/SynopticWallaper-feed/actions/workflows/feed-models.yml/dispatches \
+  -d '{"ref":"main","inputs":{"layers":"gfs,ecmwf,ecmwfmodel,hrrr,typhoons","regions":"east-asia,north-america,europe,oceania","force":false}}'
+```
+
+Both workflows share the `synoptic-feed-publish` concurrency group, so manual runs serialize.
+After a run, verify live output on `https://feed.pathos.page/manifest.json` and the region shards.
 
 ## What is published
 
 | Layer | Upstream | Cadence | Published as |
 | :--- | :--- | :--- | :--- |
 | `gfs` | NOAA GFS 0.25° + GEFS-Aerosols PM2.5 (AWS Open Data) | 4 cycles/day (00/06/12/18Z) | `gfs/<region>/<cycle>/f{000..012}.png` (3-panel RGB PNG); legacy `gfs_latest.json` mirrors East Asia |
-| `ecmwfTemp` | ECMWF Open Data 0.1° 2 m temperature | 4 runs/day | `ecmwf/<region>/<run>/step_XXX.bin.gz` (ECM1 binary, gzip, bounds in header) |
-| `radar` | RainViewer Doppler radar (East Asia, zoom 4) — prototype slot | ~10 minutes | `radar/<unix-time>.png` (stitched 2048×1536); `layers.radar.regions[]` reserves per-region source slots (`us` → `noaa-mrms`, `global` → `gfs-refc` planned) while legacy clients read top-level `frames`/`bounds` |
+| `ecmwfTemp` | ECMWF Open Data 0.1° 2 m temperature | 4 runs/day | `ecmwf/<region>/<run>/step_XXX.bin.gz` (ECM1 binary, gzip) — legacy fallback |
+| `ecmwfModel` | ECMWF Open Data 0.1° full surface (2t, msl, 10u, 10v, tprate) | 4 runs/day | `ecmwf/<region>/<run>/step_XXX.field.png` (3-panel RGB PNG) |
+| `hrrr` | NOAA HRRR 3 km CONUS surface field | hourly (`f000..f002`) | `hrrr/<run>/f{000..002}.png` (3-panel RGB PNG, north-first) |
+| `radar` | RainViewer Doppler radar, per-region z4/z5 stitched slots | ~10 min | `radar/<slot>/<unix-time>.png`; regional slots in `layers.radar.regions[]` |
+| `radarUs` | NOAA MRMS CONUS composite reflectivity | ~4–6 min | `radar/north-america-us/<unix-time>.png` (RGBA PNG, north-first) |
+| `radarEu` | DWD RADOLAN WN central-Europe composite | ~5 min | `radar/europe-dwd/<unix-time>.png` (RGBA PNG, north-first) |
 | `typhoons` | CMA typhoon service (`typhoon.nmc.cn`) | 30 min when active, 3 h otherwise | `typhoons/<hash>.json` |
 
-Nothing is re-uploaded when the upstream cycle has not changed: each run first compares with the
-existing `manifest.json` and skips layers whose version is unchanged.
+Nothing is re-uploaded when the upstream cycle has not changed: each run compares with the
+existing manifest loaded from `FEED_PUBLIC_BASE_URL` and skips layers whose version is unchanged.
 
-## How the Android app consumes it
+### Image orientation / geometry invariants
 
-1. In the app: **设置 → 数据 → 统一气象源镜像地址** (any data source can use it beside
-   QWeather observations), and set it to the feed root.
-
-   **GitHub Pages + jsDelivr Gcore (current prototype default):**
-   ```
-   https://pathsis.github.io/SynopticWallaper-feed
-   ```
-   The manifest is served by GitHub Pages (cache 10 minutes, rebuilt on every publish). Asset
-   URLs inside the manifest are absolute and point at `gcore.jsdelivr.net` (published by the
-   workflows via `FEED_ASSET_BASE_URL`), because Pages is slow for multi-hundred-KB files and
-   because jsDelivr branch URLs cache mutable files for 12 hours while `cdn.jsdelivr.net` /
-   `fastly.jsdelivr.net` currently redirect PNG requests to `raw.githubusercontent.com` (blocked
-   in mainland China). Do **not** point the app at `cdn.jsdelivr.net/...@feed-data` for the
-   manifest: its 12-hour branch cache plus throttled purge lets a stale manifest reference
-   deleted radar/model cycles.
-
-   **Alternative (works in the current network but manifest lags 12 h):**
-   `https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data`
-
-   **GitHub Raw:** `https://raw.githubusercontent.com/Pathsis/SynopticWallaper-feed/feed-data`
-   (blocked in mainland China; avoid).
-
-   **Production (recommended before Google Play):** configure the R2/ S3-compatible secrets
-   below with a custom CDN domain; then the manifest has a 60 s cache header, assets are
-   immutable, and no GitHub Pages/jsDelivr indirection is needed. Any S3-compatible domestic
-   object storage (Tencent COS, Aliyun OSS) works with a compatible endpoint.
-
-2. The client fetches `manifest.json` (with `If-None-Match`; 304 means no work), then only the
-   layers whose version/frame key changed. The `nextExpectedAt` hints in the manifest tell the
-   client when to next check a layer. Deleted cycles/radar frames stay on disk for a grace
-   window (`retention.json`, recorded by the packer) so clients holding a cached older manifest
-   never get HTTP 404 for assets it still references; a missing frame also makes the client try
-   the next-best frame / fall back to another source instead of failing the whole sync.
-
-3. Any missing layer (or a 404 manifest) falls back to the app's original direct fetching path.
+- All 3-panel model PNGs (`gfs`, `ecmwfModel`, `hrrr`) and radar PNGs are **north-first** (row 0 is
+  the northern edge), matching `WeatherField.decode` and `Radar` drawing in the app.
+- HRRR and DWD source grids are sampled south-to-north first, then flipped before PNG encoding.
+  Regression: do not remove the `[::-1, :]` row flips in `pack_feed.py`.
+- Oceania west radar slot covers `latMin = -55.776573` (6 z5 tile rows). The app's
+  `RegionCatalog` must match.
 
 ## Region-sharded manifests (schemaVersion 2)
 
-The root `manifest.json` is now a small index of downloadable region shards:
+The root `manifest.json` is a small index of region shards:
 
 ```json
 {
@@ -65,28 +89,31 @@ The root `manifest.json` is now a small index of downloadable region shards:
   "defaultRegion": "east-asia",
   "regions": {
     "east-asia": { "bounds": {}, "manifest": "regions/east-asia/manifest.json" },
-    "north-america": { "bounds": {}, "manifest": "regions/north-america/manifest.json" }
+    "north-america": { "bounds": {}, "manifest": "regions/north-america/manifest.json" },
+    "europe": { "bounds": {}, "manifest": "regions/europe/manifest.json" },
+    "oceania": { "bounds": {}, "manifest": "regions/oceania/manifest.json" }
   },
   "layers": { "...": "legacy East Asia mirror for old clients" }
 }
 ```
 
-Each `regions/<region>/manifest.json` carries only that region's layers and asset files. The Android
-client picks the shard from the current city coordinates (North America, Europe, Oceania, East Asia),
-downloads only that shard, and clears the previous region's cached layers when the user searches or
-moves to a city in another region. `north-america` is the first non-East-Asia shard (GFS + ECMWF;
-radar slot reserved).
+Each region shard carries only that region's layers and assets. The Android client picks the shard
+from the current city coordinates, downloads only that shard, and clears the previous region's
+cached layers when moving to another data shard. South Asia and Southeast Asia are framing
+subregions that reuse the East Asia shard (`dataRegionId = east-asia`).
 
-## Publishing modes
+## Android client consumption notes
 
-- **Zero-config (default):** with no R2 secrets, the workflows squash the whole output into one
-  commit and force-push it to the `feed-data` branch of this repository.
-- **Cloudflare R2:** add the five repository secrets below and the workflows upload to R2
-  instead (versioned assets get `immutable` cache headers, `manifest.json` 60 s):
-  `FEED_PUBLIC_BASE_URL`, `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`.
+- Root manifest URL: `https://feed.pathos.page/manifest.json` (or `https://feed.pathos.page` as base).
+- Client sends `If-None-Match`; 304 means no layer work. Only changed versions/frames download.
+- `nextExpectedAt` hints drive cadence; stale radar (>45 min) falls back to direct RainViewer.
+- Any missing layer or manifest 404 falls back to the app's direct source path.
+- Client radar cache metadata (`rv_observed_v4_meta.json`) records the selected slot ID/source/bounds
+  so frames are never stretched into guessed bounds. Cache files: `rv_observed_v4_frame_*.png/.time`.
 
-Workflows: `.github/workflows/feed-models.yml` (GFS, ECMWF, typhoons; every 30 minutes),
-`.github/workflows/feed-radar.yml` (radar; every 15 minutes). Both can be run manually from the
-**Actions** tab and accept a `force` toggle.
+## Legacy publishing mode
 
-The packer code and detailed format notes live in [`feed-pipeline/`](feed-pipeline/README.md).
+Without R2 secrets the workflows still squash output into a single commit force-pushed to the
+`feed-data` branch. This is only a zero-config prototype fallback now that R2 is active.
+
+The packer code lives in [`feed-pipeline/`](feed-pipeline/README.md).
