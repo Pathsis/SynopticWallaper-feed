@@ -71,6 +71,13 @@ REGIONS: dict[str, dict[str, Any]] = {
         "label": "Oceania",
         "bounds": {"lonMin": 105.0, "lonMax": 180.0, "latMin": -50.0, "latMax": 0.0},
     },
+    "southeast-asia": {
+        "id": "southeast-asia",
+        "label": "Southeast Asia",
+        # Indochina, Malay Archipelago, Philippines and enough sea margin for portrait framing
+        # (including Indonesia south of the equator).
+        "bounds": {"lonMin": 88.0, "lonMax": 146.0, "latMin": -30.0, "latMax": 26.0},
+    },
 }
 # Production deployment configuration (see README.md / feed-pipeline/README.md).
 # Secrets are supplied only by GitHub Actions repository secrets; never put secret keys here.
@@ -136,6 +143,15 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
             "bounds": {"lonMin": 157.5, "lonMax": 180.0, "latMin": -55.776573, "latMax": -11.178402},
             "zoom": 5, "xMin": 30, "xMax": 31, "yMin": 17, "yMax": 21,
         },
+    ],
+    "southeast-asia": [
+        {
+            # z=4, x=12..14, y=6..8: Indochina + Malay Archipelago + Philippines. 1536x1536
+            # before the client's power-of-two sampling (768x768 after sampling to ~2.4 MB/frame).
+            "id": "southeast-asia",
+            "bounds": {"lonMin": 90.0, "lonMax": 157.5, "latMin": -21.943046, "latMax": 40.979898},
+            "zoom": 4, "xMin": 12, "xMax": 14, "yMin": 6, "yMax": 8,
+        }
     ],
 }
 
@@ -1868,7 +1884,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--regions",
-        default=os.environ.get("FEED_REGIONS", "east-asia,north-america,europe,oceania"),
+        default=os.environ.get("FEED_REGIONS", "east-asia,north-america,europe,oceania,southeast-asia"),
         help="Comma-separated region ids to pack: east-asia,north-america",
     )
     parser.add_argument("--out-dir", default="dist", help="Local output directory")

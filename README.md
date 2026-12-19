@@ -39,8 +39,8 @@ Manifests use relative asset paths, which clients resolve against the feed root.
 Workflows:
 
 - `.github/workflows/feed-models.yml` — `gfs,ecmwf,ecmwfmodel,hrrr,typhoons`; regions
-  `east-asia,north-america,europe,oceania`; cron `24,54 * * * *`.
-- `.github/workflows/feed-radar.yml` — `radar,radarus,radareu`; all four regions; cron `*/5 * * * *`.
+  `east-asia,north-america,europe,oceania,southeast-asia`; cron `24,54 * * * *`.
+- `.github/workflows/feed-radar.yml` — `radar,radarus,radareu`; all five regions; cron `*/5 * * * *`.
 
 Dispatch with the GitHub REST API (token available from `git credential fill`) or from the
 Actions tab. Use `force=true` to repack even when the upstream version is unchanged:
@@ -48,7 +48,7 @@ Actions tab. Use `force=true` to repack even when the upstream version is unchan
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
   https://api.github.com/repos/Pathsis/SynopticWallaper-feed/actions/workflows/feed-models.yml/dispatches \
-  -d '{"ref":"main","inputs":{"layers":"gfs,ecmwf,ecmwfmodel,hrrr,typhoons","regions":"east-asia,north-america,europe,oceania","force":false}}'
+  -d '{"ref":"main","inputs":{"layers":"gfs,ecmwf,ecmwfmodel,hrrr,typhoons","regions":"east-asia,north-america,europe,oceania,southeast-asia","force":false}}'
 ```
 
 Both workflows share the `synoptic-feed-publish` concurrency group, so manual runs serialize.
@@ -62,7 +62,7 @@ After a run, verify live output on `https://feed.pathos.page/manifest.json` and 
 | `ecmwfTemp` | ECMWF Open Data 0.1° 2 m temperature | 4 runs/day | `ecmwf/<region>/<run>/step_XXX.bin.gz` (ECM1 binary, gzip) — legacy fallback |
 | `ecmwfModel` | ECMWF Open Data 0.1° full surface (2t, msl, 10u, 10v, tprate) | 4 runs/day | `ecmwf/<region>/<run>/step_XXX.field.png` (3-panel RGB PNG) |
 | `hrrr` | NOAA HRRR 3 km CONUS surface field | hourly (`f000..f002`) | `hrrr/<run>/f{000..002}.png` (3-panel RGB PNG, north-first) |
-| `radar` | RainViewer Doppler radar, regional slots (East Asia z4 4×3 = 2048×1536; NA/Europe/Oceania z5) | ~10 min | `radar/<slot>/<unix-time>.png`; regional slots in `layers.radar.regions[]` |
+| `radar` | RainViewer Doppler radar, regional slots (East Asia z4 4×3 = 2048×1536; Southeast Asia z4 3×3 = 1536×1536; NA/Europe/Oceania z5) | ~10 min | `radar/<slot>/<unix-time>.png`; regional slots in `layers.radar.regions[]` |
 | `radarUs` | NOAA MRMS CONUS composite reflectivity | ~4–6 min | `radar/north-america-us/<unix-time>.png` (RGBA PNG, north-first) |
 | `radarEu` | DWD RADOLAN WN central-Europe composite | ~5 min | `radar/europe-dwd/<unix-time>.png` (RGBA PNG, north-first) |
 | `typhoons` | CMA typhoon service (`typhoon.nmc.cn`) | 30 min when active, 3 h otherwise | `typhoons/<hash>.json` |
@@ -91,7 +91,8 @@ The root `manifest.json` is a small index of region shards:
     "east-asia": { "bounds": {}, "manifest": "regions/east-asia/manifest.json" },
     "north-america": { "bounds": {}, "manifest": "regions/north-america/manifest.json" },
     "europe": { "bounds": {}, "manifest": "regions/europe/manifest.json" },
-    "oceania": { "bounds": {}, "manifest": "regions/oceania/manifest.json" }
+    "oceania": { "bounds": {}, "manifest": "regions/oceania/manifest.json" },
+    "southeast-asia": { "bounds": {}, "manifest": "regions/southeast-asia/manifest.json" }
   },
   "layers": { "...": "legacy East Asia mirror for old clients" }
 }
@@ -100,7 +101,8 @@ The root `manifest.json` is a small index of region shards:
 Each region shard carries only that region's layers and assets. The Android client picks the shard
 from the current city coordinates, downloads only that shard, and clears the previous region's
 cached layers when moving to another data shard. South Asia and Southeast Asia are framing
-subregions that reuse the East Asia shard (`dataRegionId = east-asia`).
+subregions: South Asia reuses the East Asia shard, while Southeast Asia has its own
+`southeast-asia` shard covering Indonesia and islands south of the equator.
 
 ## Android client consumption notes
 
