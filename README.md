@@ -122,11 +122,15 @@ The packer code lives in [`feed-pipeline/`](feed-pipeline/README.md).
 
 - **Worker cron dispatcher:** `synoptic-feed-cron` (code: `feed-pipeline/worker-cron.js`, deployed URL
   `https://synoptic-feed-cron.kmt007.workers.dev`). Cron trigger `*/5 * * * *` UTC:
-  dispatches `feed-radar.yml` every 5 minutes and `feed-models.yml` every 15 minutes
-  (`minute % 15 == 0`). The Worker holds a secret binding `GITHUB_TOKEN` (GitHub token with Actions
-  write on `Pathsis/SynopticWallaper-feed`); the value lives only in Cloudflare and is not in git.
-  This replaces unreliable GitHub Actions `schedule` cron for production; workflows still work
-  via manual dispatch.
+  - every 5 min: `feed-radar.yml`
+  - every 15 min (`minute % 15 == 0`): `feed-models.yml` with fast layers `hrrr,typhoons`
+  - every 60 min (`minute % 60 == 0`): `feed-models.yml` with `gfs,ecmwf,ecmwfmodel`
+  Native GitHub `schedule` triggers were removed from both workflows to avoid racing the Worker in
+  the single shared `synoptic-feed-publish` concurrency group. The models pack step has a 6-minute
+  hard timeout; ECMWF probes are cached per process and retries bounded (max 2 attempts, 20 s
+  timeout) so an upstream 503 storm cannot block radar for many minutes. The Worker secret binding
+  `GITHUB_TOKEN` should be a fine-grained token limited to `Pathsis/SynopticWallaper-feed` with
+  Actions read/write (never commit the value).
 - **R2 lifecycle rule:** `expire-feed-assets-3d` deletes all bucket objects older than **3 days**
   (and keeps `Default Multipart Abort Rule`). Current manifests/assets are refreshed much faster
   than 3 days, so this bounds storage while preserving cached-manifest grace periods.
