@@ -84,8 +84,10 @@ REGIONS: dict[str, dict[str, Any]] = {
     "mediterranean": {
         "id": "mediterranean",
         "label": "Mediterranean",
-        # Southern Europe, the Levant/Turkey and coastal North Africa (south to 22N).
-        "bounds": {"lonMin": -12.0, "lonMax": 42.0, "latMin": 22.0, "latMax": 46.0},
+        # The land framing region is 12W-42E / 22-46N, but the data shard extends well beyond
+        # it (to 20W-50E / 5-60N) so a portrait wallpaper frame never clamps/paints edge-row
+        # vertical streaks above 46N or below 22N.
+        "bounds": {"lonMin": -20.0, "lonMax": 50.0, "latMin": 5.0, "latMax": 60.0},
     },
 }
 # Production deployment configuration (see README.md / feed-pipeline/README.md).
@@ -721,7 +723,8 @@ def pack_gfs_layer(
     next_expected = cycle_dt + timedelta(hours=10, minutes=15)
 
     existing_fhrs = [f.get("fhr") for f in (existing_layer or {}).get("frames", [])]
-    if not force and existing_layer and existing_layer.get("version") == version and all(
+    if not force and existing_layer and existing_layer.get("version") == version and \
+        existing_layer.get("bounds") == region_bounds(region) and all(
         fhr in existing_fhrs for fhr in GFS_FHRS
     ):
         print(f"[gfs:{region}] Already up to date at {version}; skipping download")
@@ -1005,7 +1008,8 @@ def pack_ecmwf_layer(
     steps_to_pack = [s for s in (found_base_step, found_base_step + 3, found_base_step + 6) if s <= 144]
     existing_steps = [f.get("stepHours") for f in (existing_layer or {}).get("frames", [])]
 
-    if not force and existing_layer and existing_layer.get("version") == version and all(s in existing_steps for s in steps_to_pack):
+    if not force and existing_layer and existing_layer.get("version") == version and \
+        existing_layer.get("bounds") == region_bounds(region) and all(s in existing_steps for s in steps_to_pack):
         print(f"[ecmwf:{region}] Already up to date at {version} (steps {steps_to_pack}); skipping download")
         return existing_layer, [], False
 
@@ -1110,6 +1114,7 @@ def pack_ecmwf_model_layer(
         not force
         and existing_layer
         and existing_layer.get("version") == version
+        and existing_layer.get("bounds") == region_bounds(region)
         and all(s in existing_steps for s in steps_to_pack)
     ):
         print(f"[ecmwfModel:{region}] Already up to date at {version}; skipping")

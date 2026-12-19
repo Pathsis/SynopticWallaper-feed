@@ -102,7 +102,7 @@ Each region shard carries only that region's layers and assets. The Android clie
 from the current city coordinates, downloads only that shard, and clears the previous region's
 cached layers when moving to another data shard. South Asia and Southeast Asia are framing
 subregions: South Asia reuses the East Asia shard, while Southeast Asia has its own
-`southeast-asia` shard covering Indonesia and islands south of the equator, plus a `mediterranean` shard (12°W–42°E, 22–46°N).
+`southeast-asia` shard covering Indonesia and islands south of the equator, plus a `mediterranean` shard (data bounds 20°W–50°E, 5–60°N; framing 12°W–42°E, 22–46°N).
 
 ## Android client consumption notes
 
