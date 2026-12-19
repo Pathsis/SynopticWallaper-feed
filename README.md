@@ -62,7 +62,7 @@ After a run, verify live output on `https://feed.pathos.page/manifest.json` and 
 | `ecmwfTemp` | ECMWF Open Data 0.1° 2 m temperature | 4 runs/day | `ecmwf/<region>/<run>/step_XXX.bin.gz` (ECM1 binary, gzip) — legacy fallback |
 | `ecmwfModel` | ECMWF Open Data 0.1° full surface (2t, msl, 10u, 10v, tprate) | 4 runs/day | `ecmwf/<region>/<run>/step_XXX.field.png` (3-panel RGB PNG) |
 | `hrrr` | NOAA HRRR 3 km CONUS surface field | hourly (`f000..f002`) | `hrrr/<run>/f{000..002}.png` (3-panel RGB PNG, north-first) |
-| `radar` | RainViewer Doppler radar, per-region z4/z5 stitched slots | ~10 min | `radar/<slot>/<unix-time>.png`; regional slots in `layers.radar.regions[]` |
+| `radar` | RainViewer Doppler radar, all regional slots at z5 (East Asia 8×6 tiles = 4096×3072) | ~10 min | `radar/<slot>/<unix-time>.png`; regional slots in `layers.radar.regions[]` |
 | `radarUs` | NOAA MRMS CONUS composite reflectivity | ~4–6 min | `radar/north-america-us/<unix-time>.png` (RGBA PNG, north-first) |
 | `radarEu` | DWD RADOLAN WN central-Europe composite | ~5 min | `radar/europe-dwd/<unix-time>.png` (RGBA PNG, north-first) |
 | `typhoons` | CMA typhoon service (`typhoon.nmc.cn`) | 30 min when active, 3 h otherwise | `typhoons/<hash>.json` |
