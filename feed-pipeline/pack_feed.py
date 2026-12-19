@@ -87,9 +87,11 @@ DEFAULT_REGION = "east-asia"
 RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
     "east-asia": [
         {
-            "id": "east-asia",
-            "bounds": {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.7765736},
-            "zoom": 4, "xMin": 11, "xMax": 14, "yMin": 5, "yMax": 7,
+            # z=5, x=22..29, y=10..15: East Asia/South Asia/Southeast Asia at 4096x3072 px,
+            # matching the z5 resolution of the other regional radar slots.
+            "id": "east-asia-z5",
+            "bounds": {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.776573},
+            "zoom": 5, "xMin": 22, "xMax": 29, "yMin": 10, "yMax": 15,
         }
     ],
     "north-america": [

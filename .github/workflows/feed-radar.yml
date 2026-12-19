@@ -4,6 +4,14 @@ on:
   # Production scheduling is handled by Cloudflare Worker `synoptic-feed-cron`.
   workflow_dispatch:
     inputs:
+      layers:
+        description: "Layers to check/pack (comma-separated)"
+        default: "radar,radarus,radareu"
+        required: true
+      regions:
+        description: "Region shards to check/pack (comma-separated)"
+        default: "east-asia,north-america,europe,oceania"
+        required: true
       force:
         description: "Force re-stitch latest 4 frames"
         type: boolean
@@ -66,13 +74,15 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
+          LAYERS="${{ inputs.layers || 'radar,radarus,radareu' }}"
+          REGIONS="${{ inputs.regions || 'east-asia,north-america,europe,oceania' }}"
           FORCE_FLAG=""
           if [ "${{ inputs.force }}" = "true" ]; then
             FORCE_FLAG="--force"
           fi
           python3 feed-pipeline/pack_feed.py \
-            --layers radar,radarus,radareu \
-            --regions "east-asia,north-america,europe,oceania" \
+            --layers "$LAYERS" \
+            --regions "$REGIONS" \
             --out-dir feed-dist \
             --prune \
             --upload \
