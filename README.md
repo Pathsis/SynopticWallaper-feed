@@ -123,8 +123,8 @@ The packer code lives in [`feed-pipeline/`](feed-pipeline/README.md).
 - **Worker cron dispatcher:** `synoptic-feed-cron` (code: `feed-pipeline/worker-cron.js`, deployed URL
   `https://synoptic-feed-cron.kmt007.workers.dev`). Cron trigger `*/5 * * * *` UTC:
   - every 5 min: `feed-radar.yml`
-  - every 15 min (`minute % 15 == 0`): `feed-models.yml` with fast layers `hrrr,typhoons`
-  - every 60 min (`minute % 60 == 0`): `feed-models.yml` with `gfs,ecmwf,ecmwfmodel`
+  - every 15 min (`minute % 15 == 0`): `feed-models.yml`; at `:00` one combined run includes
+    `gfs,ecmwf,ecmwfmodel,hrrr,typhoons`, at `:15/:30/:45` only fast `hrrr,typhoons`
   Native GitHub `schedule` triggers were removed from both workflows to avoid racing the Worker in
   the single shared `synoptic-feed-publish` concurrency group. The models pack step has a 6-minute
   hard timeout; ECMWF probes are cached per process and retries bounded (max 2 attempts, 20 s
