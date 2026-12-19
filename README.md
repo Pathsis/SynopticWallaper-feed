@@ -39,7 +39,7 @@ Manifests use relative asset paths, which clients resolve against the feed root.
 Workflows:
 
 - `.github/workflows/feed-models.yml` — `gfs,ecmwf,ecmwfmodel,hrrr,typhoons`; regions
-  `east-asia,north-america,europe,oceania,southeast-asia,mediterranean`; cron `24,54 * * * *`.
+  `east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia`; cron `24,54 * * * *`.
 - `.github/workflows/feed-radar.yml` — `radar,radarus,radareu`; all five regions; cron `*/5 * * * *`.
 
 Dispatch with the GitHub REST API (token available from `git credential fill`) or from the
@@ -48,7 +48,7 @@ Actions tab. Use `force=true` to repack even when the upstream version is unchan
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
   https://api.github.com/repos/Pathsis/SynopticWallaper-feed/actions/workflows/feed-models.yml/dispatches \
-  -d '{"ref":"main","inputs":{"layers":"gfs,ecmwf,ecmwfmodel,hrrr,typhoons","regions":"east-asia,north-america,europe,oceania,southeast-asia,mediterranean","force":false}}'
+  -d '{"ref":"main","inputs":{"layers":"gfs,ecmwf,ecmwfmodel,hrrr,typhoons","regions":"east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia","force":false}}'
 ```
 
 Both workflows share the `synoptic-feed-publish` concurrency group, so manual runs serialize.

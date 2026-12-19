@@ -89,6 +89,12 @@ REGIONS: dict[str, dict[str, Any]] = {
         # vertical streaks above 46N or below 22N.
         "bounds": {"lonMin": -20.0, "lonMax": 50.0, "latMin": 5.0, "latMax": 60.0},
     },
+    "central-asia": {
+        "id": "central-asia",
+        "label": "Central Asia",
+        # Framing is ~45-100E / 32-58N; the shard has generous portrait-frame margins.
+        "bounds": {"lonMin": 35.0, "lonMax": 105.0, "latMin": 12.0, "latMax": 68.0},
+    },
 }
 # Production deployment configuration (see README.md / feed-pipeline/README.md).
 # Secrets are supplied only by GitHub Actions repository secrets; never put secret keys here.
@@ -184,6 +190,15 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
             "bounds": {"lonMin": 11.25, "lonMax": 56.25, "latMin": 21.943046, "latMax": 66.513260},
             "zoom": 5, "xMin": 17, "xMax": 20, "yMin": 8, "yMax": 13,
         },
+    ],
+    "central-asia": [
+        {
+            # z=4, x=10..12, y=5..6: Kazakhstan/Uzbekistan/Kyrgyzstan/Tajikistan,
+            # Turkmenistan/Iran, Xinjiang and northern South Asia at 1536x1024.
+            "id": "central-asia",
+            "bounds": {"lonMin": 45.0, "lonMax": 112.5, "latMin": 21.943046, "latMax": 55.776573},
+            "zoom": 4, "xMin": 10, "xMax": 12, "yMin": 5, "yMax": 6,
+        }
     ],
 }
 
@@ -2274,7 +2289,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--regions",
-        default=os.environ.get("FEED_REGIONS", "east-asia,north-america,europe,oceania,southeast-asia,mediterranean"),
+        default=os.environ.get("FEED_REGIONS", "east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia"),
         help="Comma-separated region ids to pack: east-asia,north-america",
     )
     parser.add_argument("--out-dir", default="dist", help="Local output directory")

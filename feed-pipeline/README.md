@@ -56,7 +56,7 @@
 
 ## 区域分片
 
-根 `manifest.json` 仅索引 `regions/<region>/manifest.json`；各区域分片只包含本区域图层元数据与资产。当前支持 `east-asia`、`north-america`、`europe`、`oceania`、`southeast-asia`、`mediterranean` 六个分片，可通过 `--regions east-asia,north-america,europe,oceania,southeast-asia,mediterranean` 选择打包区域。南亚是客户端取景子区，复用 `east-asia` 分片；东南亚有独立 `southeast-asia` 分片（`88–146°E, 30°S–26°N`）；地中海分片数据范围 `20°W–50°E, 5–60°N`（取景范围 `12°W–42°E, 22–46°N`），覆盖赤道以南的印度尼西亚等岛屿。
+根 `manifest.json` 仅索引 `regions/<region>/manifest.json`；各区域分片只包含本区域图层元数据与资产。当前支持 `east-asia`、`north-america`、`europe`、`oceania`、`southeast-asia`、`mediterranean`、`central-asia` 七个分片，可通过 `--regions east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia` 选择打包区域。南亚是客户端取景子区，复用 `east-asia` 分片；东南亚有独立 `southeast-asia` 分片（`88–146°E, 30°S–26°N`）；地中海分片数据范围 `20°W–50°E, 5–60°N`（取景范围 `12°W–42°E, 22–46°N`），覆盖赤道以南的印度尼西亚等岛屿。
 
 ### Scheduler and retention (Cloudflare)
 

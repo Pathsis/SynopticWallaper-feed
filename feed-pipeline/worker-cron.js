@@ -43,7 +43,7 @@ export default {
       jobs.push(
         dispatchWorkflow(env, "feed-models.yml", {
           layers: fullHour ? "gfs,ecmwf,ecmwfmodel,hrrr,typhoons" : "hrrr,typhoons",
-          regions: "east-asia,north-america,europe,oceania,southeast-asia,mediterranean",
+          regions: "east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia",
           force: "false",
         })
       );
