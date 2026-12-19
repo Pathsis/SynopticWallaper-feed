@@ -146,11 +146,12 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
     ],
     "southeast-asia": [
         {
-            # z=4, x=12..14, y=6..8: Indochina + Malay Archipelago + Philippines. 1536x1536
-            # before the client's power-of-two sampling (768x768 after sampling to ~2.4 MB/frame).
+            # z=3, x=6..7, y=3..4: Indochina + Malay Archipelago + Philippines at 1024x1024.
+            # Same effective ~0.088 deg/px resolution as the downsampled East Asia z4 slot but only
+            # 4 tiles, and covers everything south to Indonesia/Timor and north to 40.98N.
             "id": "southeast-asia",
-            "bounds": {"lonMin": 90.0, "lonMax": 157.5, "latMin": -21.943046, "latMax": 40.979898},
-            "zoom": 4, "xMin": 12, "xMax": 14, "yMin": 6, "yMax": 8,
+            "bounds": {"lonMin": 90.0, "lonMax": 180.0, "latMin": -40.979898, "latMax": 40.979898},
+            "zoom": 3, "xMin": 6, "xMax": 7, "yMin": 3, "yMax": 4,
         }
     ],
 }
