@@ -774,7 +774,7 @@ def pack_ecmwf_model_layer(
 
     print(f"[ecmwfModel:{region}] New run/steps detected: {version} steps={steps_to_pack}")
     rel_dir = Path("ecmwf") / region / version
-    rel_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / rel_dir).mkdir(parents=True, exist_ok=True)
     written_files: list[Path] = []
     frames_meta: list[dict[str, Any]] = []
     bounds_tuple = region_bounds_tuple(region)
@@ -1881,6 +1881,7 @@ def main() -> int:
     root_regions = copy.deepcopy(root_manifest.get("regions")) if isinstance(root_manifest.get("regions"), dict) else {}
     changed_files: list[Path] = []
     any_changed = False
+    errors: list[str] = []
 
     runners = [
         ("gfs", "gfs", pack_gfs_layer),
@@ -1914,6 +1915,7 @@ def main() -> int:
                     any_changed = True
                     changed_files.extend(files)
             except Exception as exc:
+                errors.append(f"{cli_name}:{region}: {exc}")
                 print(f"[{cli_name}:{region}] ERROR: {exc}", file=sys.stderr)
 
         shard_path = out_dir / region_manifest_rel(region)
@@ -1968,6 +1970,9 @@ def main() -> int:
     else:
         print("[manifest] No upstream layer changed; zero files written or uploaded.")
 
+    if errors:
+        print(f"[manifest] Completed with {len(errors)} layer error(s): " + "; ".join(errors), file=sys.stderr)
+        return 1
     return 0
 
 
