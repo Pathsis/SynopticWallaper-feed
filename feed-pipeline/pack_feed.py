@@ -87,11 +87,12 @@ DEFAULT_REGION = "east-asia"
 RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
     "east-asia": [
         {
-            # z=5, x=22..29, y=10..15: East Asia/South Asia/Southeast Asia at 4096x3072 px,
-            # matching the z5 resolution of the other regional radar slots.
-            "id": "east-asia-z5",
-            "bounds": {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.776573},
-            "zoom": 5, "xMin": 22, "xMax": 29, "yMin": 10, "yMax": 15,
+            # z=4, x=11..14, y=5..7: East Asia/South Asia/Southeast Asia at 2048x1536 px.
+            # The client downsamples radar to ~1024px, so z5 added 4x server traffic without
+            # visible benefit; other regions retain z5 because they already used z5 slots.
+            "id": "east-asia",
+            "bounds": {"lonMin": 67.5, "lonMax": 157.5, "latMin": 0.0, "latMax": 55.7765736},
+            "zoom": 4, "xMin": 11, "xMax": 14, "yMin": 5, "yMax": 7,
         }
     ],
     "north-america": [
