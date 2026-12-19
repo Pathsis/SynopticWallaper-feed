@@ -1088,7 +1088,11 @@ def _hrrr_xy(lon_deg: np.ndarray, lat_deg: np.ndarray) -> tuple[np.ndarray, np.n
 def _hrrr_sample(vals: np.ndarray, cols: np.ndarray, rows: np.ndarray) -> np.ndarray:
     r = rows.astype(np.float32)
     c = cols.astype(np.float32)
-    valid = (r >= 0) & (r <= vals.shape[0] - 1) & (c >= 0) & (c <= vals.shape[1] - 1)
+    # The rectangular CONUS output bounds include small corners outside the native HRRR
+    # Lambert grid. Clamp to the nearest valid native grid cell instead of writing zero: zero
+    # values encoded as 0 K / 0 Pa became a purple -50 °C and 900 hPa artifact wedge.
+    r = np.clip(r, 0.0, vals.shape[0] - 1.001)
+    c = np.clip(c, 0.0, vals.shape[1] - 1.001)
     r0 = np.clip(np.floor(r).astype(np.int32), 0, vals.shape[0] - 2)
     c0 = np.clip(np.floor(c).astype(np.int32), 0, vals.shape[1] - 2)
     fr = np.clip(r - r0, 0.0, 1.0)
@@ -1099,7 +1103,6 @@ def _hrrr_sample(vals: np.ndarray, cols: np.ndarray, rows: np.ndarray) -> np.nda
         vals[r0 + 1, c0] * fr * (1 - fc) +
         vals[r0 + 1, c0 + 1] * fr * fc
     )
-    out = np.where(valid, out, 0.0)
     return out.astype(np.float32)
 
 
@@ -1146,7 +1149,9 @@ def pack_hrrr_layer(
         print("[hrrr] No HRRR cycle available; keeping existing")
         return existing_layer, [], False
     run_dt, base_url = probed
-    version = run_dt.strftime("%Y%m%d_%H")
+    # v2 suffix forces clients and R2 paths to refresh the earlier HRRR frames that had
+    # out-of-native-grid zero-fill artifacts in the southeast/east corners.
+    version = run_dt.strftime("%Y%m%d_%H") + "v2"
     if not force and existing_layer and existing_layer.get("version") == version and all(
         f in [fr.get("stepHours") for fr in existing_layer.get("frames", [])] for f in HRRR_FHRS
     ):
