@@ -137,3 +137,9 @@ The packer code lives in [`feed-pipeline/`](feed-pipeline/README.md).
 - **ECMWF model output directory:** `pack_ecmwf_model_layer` creates `(out_dir / rel_dir)`; a
   layer exception is recorded and `main()` exits non-zero after still uploading the layers that
   succeeded, so failed runs turn red instead of silently green.
+
+### MRMS frame window
+
+`mrms_list_recent` aligns its four-frame window to 10-minute UTC buckets, so runs inside the same
+bucket select the same timestamps. Consecutive radar runs reuse the overlapping 3 cached frames
+from `existing_regions` and only download/upload the genuinely new frame.
