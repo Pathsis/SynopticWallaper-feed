@@ -893,10 +893,14 @@ def mrms_list_recent(now: datetime) -> list[tuple[int, str]]:
     entries.sort()
     if not entries:
         return []
-    now_ts = int(now.timestamp())
+    # Align the 4-frame window to 10-minute UTC buckets so runs inside the same bucket select the
+    # same timestamps; subsequent runs then reuse the overlapping 3 frames instead of re-downloading
+    # a completely new group every 5 minutes.
+    bucket_dt = now.replace(minute=(now.minute // 10) * 10, second=0, microsecond=0)
+    bucket_ts = int(bucket_dt.timestamp())
     chosen: dict[int, tuple[int, str]] = {}
     for minutes_back in (30, 20, 10, 0):
-        target = now_ts - minutes_back * 60
+        target = bucket_ts - minutes_back * 60
         candidates = [e for e in entries if e[0] <= target]
         pick = candidates[-1] if candidates else entries[0]
         chosen[pick[0]] = pick
