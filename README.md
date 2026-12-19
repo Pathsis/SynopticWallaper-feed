@@ -117,3 +117,19 @@ Without R2 secrets the workflows still squash output into a single commit force-
 `feed-data` branch. This is only a zero-config prototype fallback now that R2 is active.
 
 The packer code lives in [`feed-pipeline/`](feed-pipeline/README.md).
+
+### Scheduler and retention (Cloudflare)
+
+- **Worker cron dispatcher:** `synoptic-feed-cron` (code: `feed-pipeline/worker-cron.js`, deployed URL
+  `https://synoptic-feed-cron.kmt007.workers.dev`). Cron trigger `*/5 * * * *` UTC:
+  dispatches `feed-radar.yml` every 5 minutes and `feed-models.yml` every 15 minutes
+  (`minute % 15 == 0`). The Worker holds a secret binding `GITHUB_TOKEN` (GitHub token with Actions
+  write on `Pathsis/SynopticWallaper-feed`); the value lives only in Cloudflare and is not in git.
+  This replaces unreliable GitHub Actions `schedule` cron for production; workflows still work
+  via manual dispatch.
+- **R2 lifecycle rule:** `expire-feed-assets-3d` deletes all bucket objects older than **3 days**
+  (and keeps `Default Multipart Abort Rule`). Current manifests/assets are refreshed much faster
+  than 3 days, so this bounds storage while preserving cached-manifest grace periods.
+- **ECMWF model output directory:** `pack_ecmwf_model_layer` creates `(out_dir / rel_dir)`; a
+  layer exception is recorded and `main()` exits non-zero after still uploading the layers that
+  succeeded, so failed runs turn red instead of silently green.

@@ -57,3 +57,19 @@
 ## 区域分片
 
 根 `manifest.json` 仅索引 `regions/<region>/manifest.json`；各区域分片只包含本区域图层元数据与资产。当前支持 `east-asia`、`north-america`、`europe`、`oceania` 四个分片，可通过 `--regions east-asia,north-america,europe,oceania` 选择打包区域。南亚/东南亚是客户端取景子区，复用 `east-asia` 分片，不单独打包。
+
+### Scheduler and retention (Cloudflare)
+
+- **Worker cron dispatcher:** `synoptic-feed-cron` (code: `feed-pipeline/worker-cron.js`, deployed URL
+  `https://synoptic-feed-cron.kmt007.workers.dev`). Cron trigger `*/5 * * * *` UTC:
+  dispatches `feed-radar.yml` every 5 minutes and `feed-models.yml` every 15 minutes
+  (`minute % 15 == 0`). The Worker holds a secret binding `GITHUB_TOKEN` (GitHub token with Actions
+  write on `Pathsis/SynopticWallaper-feed`); the value lives only in Cloudflare and is not in git.
+  This replaces unreliable GitHub Actions `schedule` cron for production; workflows still work
+  via manual dispatch.
+- **R2 lifecycle rule:** `expire-feed-assets-3d` deletes all bucket objects older than **3 days**
+  (and keeps `Default Multipart Abort Rule`). Current manifests/assets are refreshed much faster
+  than 3 days, so this bounds storage while preserving cached-manifest grace periods.
+- **ECMWF model output directory:** `pack_ecmwf_model_layer` creates `(out_dir / rel_dir)`; a
+  layer exception is recorded and `main()` exits non-zero after still uploading the layers that
+  succeeded, so failed runs turn red instead of silently green.
