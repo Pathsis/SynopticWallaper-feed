@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 3,
+  "encoding": "rgb-3panel-tp-uv-radar-pm25",
+  "source": "NOAA GFS 0.25deg",
+  "version": "20261218_18Z",
+  "cycleUtc": "2026-12-18T18:00:00Z",
+  "publishedAt": "2026-12-18T22:49:41Z",
+  "nextExpectedAt": "2026-12-19T04:15:00Z",
+  "region": "east-asia",
+  "bounds": {
+    "lonMin": 45.0,
+    "lonMax": 152.0,
+    "latMin": 0.0,
+    "latMax": 62.0
+  },
+  "ranges": {
+    "tempC": [
+      -50.0,
+      50.0
+    ],
+    "pressureHpa": [
+      900.0,
+      1080.0
+    ],
+    "uMs": [
+      -45.0,
+      45.0
+    ],
+    "vMs": [
+      -45.0,
+      45.0
+    ],
+    "radarDbz": [
+      0.0,
+      70.0
+    ],
+    "precipMaxMmh": 50.0,
+    "pm25MaxUgm3": 350.0
+  },
+  "frames": [
+    {
+      "fhr": 0,
+      "validUtc": "2026-12-18T18:00:00Z",
+      "file": "gfs/east-asia/20261218_18Z/f000.png",
+      "bytes": 519499
+    },
+    {
+      "fhr": 3,
+      "validUtc": "2026-12-18T21:00:00Z",
+      "file": "gfs/east-asia/20261218_18Z/f003.png",
+      "bytes": 520540
+    },
+    {
+      "fhr": 6,
+      "validUtc": "2026-12-19T00:00:00Z",
+      "file": "gfs/east-asia/20261218_18Z/f006.png",
+      "bytes": 517026
+    },
+    {
+      "fhr": 9,
+      "validUtc": "2026-12-19T03:00:00Z",
+      "file": "gfs/east-asia/20261218_18Z/f009.png",
+      "bytes": 511672
+    },
+    {
+      "fhr": 12,
+      "validUtc": "2026-12-19T06:00:00Z",
+      "file": "gfs/east-asia/20261218_18Z/f012.png",
+      "bytes": 509224
+    }
+  ]
+}

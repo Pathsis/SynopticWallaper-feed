@@ -1,0 +1,296 @@
+{
+  "schemaVersion": 2,
+  "region": "oceania",
+  "layers": {
+    "gfs": {
+      "schemaVersion": 3,
+      "encoding": "rgb-3panel-tp-uv-radar-pm25",
+      "source": "NOAA GFS 0.25deg",
+      "version": "20261218_18Z",
+      "cycleUtc": "2026-12-18T18:00:00Z",
+      "publishedAt": "2026-12-18T23:03:22Z",
+      "nextExpectedAt": "2026-12-19T04:15:00Z",
+      "region": "oceania",
+      "bounds": {
+        "lonMin": 105.0,
+        "lonMax": 180.0,
+        "latMin": -50.0,
+        "latMax": 0.0
+      },
+      "ranges": {
+        "tempC": [
+          -50.0,
+          50.0
+        ],
+        "pressureHpa": [
+          900.0,
+          1080.0
+        ],
+        "uMs": [
+          -45.0,
+          45.0
+        ],
+        "vMs": [
+          -45.0,
+          45.0
+        ],
+        "radarDbz": [
+          0.0,
+          70.0
+        ],
+        "precipMaxMmh": 50.0,
+        "pm25MaxUgm3": 350.0
+      },
+      "frames": [
+        {
+          "fhr": 0,
+          "validUtc": "2026-12-18T18:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/gfs/oceania/20261218_18Z/f000.png",
+          "bytes": 277410
+        },
+        {
+          "fhr": 3,
+          "validUtc": "2026-12-18T21:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/gfs/oceania/20261218_18Z/f003.png",
+          "bytes": 273678
+        },
+        {
+          "fhr": 6,
+          "validUtc": "2026-12-19T00:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/gfs/oceania/20261218_18Z/f006.png",
+          "bytes": 271333
+        },
+        {
+          "fhr": 9,
+          "validUtc": "2026-12-19T03:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/gfs/oceania/20261218_18Z/f009.png",
+          "bytes": 276015
+        },
+        {
+          "fhr": 12,
+          "validUtc": "2026-12-19T06:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/gfs/oceania/20261218_18Z/f012.png",
+          "bytes": 281758
+        }
+      ]
+    },
+    "ecmwfTemp": {
+      "format": "ecm1-gzip",
+      "version": "20261218_12Z",
+      "runUtc": "2026-12-18T12:00:00Z",
+      "publishedAt": "2026-12-19T02:23:36Z",
+      "nextExpectedAt": "2026-12-19T02:30:00Z",
+      "region": "oceania",
+      "bounds": {
+        "lonMin": 105.0,
+        "lonMax": 180.0,
+        "latMin": -50.0,
+        "latMax": 0.0
+      },
+      "frames": [
+        {
+          "stepHours": 15,
+          "validUtc": "2026-12-19T03:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/oceania/20261218_12Z/step_015.bin.gz",
+          "bytes": 174703
+        },
+        {
+          "stepHours": 18,
+          "validUtc": "2026-12-19T06:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/oceania/20261218_12Z/step_018.bin.gz",
+          "bytes": 177007
+        },
+        {
+          "stepHours": 21,
+          "validUtc": "2026-12-19T09:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/oceania/20261218_12Z/step_021.bin.gz",
+          "bytes": 171980
+        }
+      ]
+    },
+    "radar": {
+      "version": "1797663600",
+      "publishedAt": "2026-12-19T07:04:54Z",
+      "nextExpectedAt": "2026-12-19T07:12:00Z",
+      "region": "oceania",
+      "source": "rainviewer",
+      "bounds": {
+        "lonMin": 112.5,
+        "lonMax": 157.5,
+        "latMin": -55.776573,
+        "latMax": 0.0
+      },
+      "frames": [
+        {
+          "time": 1797661800,
+          "validUtc": "2026-12-19T06:30:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-west/1797661800.png",
+          "bytes": 439156
+        },
+        {
+          "time": 1797662400,
+          "validUtc": "2026-12-19T06:40:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-west/1797662400.png",
+          "bytes": 441465
+        },
+        {
+          "time": 1797663000,
+          "validUtc": "2026-12-19T06:50:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-west/1797663000.png",
+          "bytes": 440207
+        },
+        {
+          "time": 1797663600,
+          "validUtc": "2026-12-19T07:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-west/1797663600.png",
+          "bytes": 439016
+        }
+      ],
+      "regions": [
+        {
+          "id": "oceania-west",
+          "source": "rainviewer",
+          "bounds": {
+            "lonMin": 112.5,
+            "lonMax": 157.5,
+            "latMin": -55.776573,
+            "latMax": 0.0
+          },
+          "nextExpectedAt": "2026-12-19T07:12:00Z",
+          "frames": [
+            {
+              "time": 1797661800,
+              "validUtc": "2026-12-19T06:30:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-west/1797661800.png",
+              "bytes": 439156
+            },
+            {
+              "time": 1797662400,
+              "validUtc": "2026-12-19T06:40:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-west/1797662400.png",
+              "bytes": 441465
+            },
+            {
+              "time": 1797663000,
+              "validUtc": "2026-12-19T06:50:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-west/1797663000.png",
+              "bytes": 440207
+            },
+            {
+              "time": 1797663600,
+              "validUtc": "2026-12-19T07:00:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-west/1797663600.png",
+              "bytes": 439016
+            }
+          ]
+        },
+        {
+          "id": "oceania-east",
+          "source": "rainviewer",
+          "bounds": {
+            "lonMin": 157.5,
+            "lonMax": 180.0,
+            "latMin": -55.776573,
+            "latMax": -11.178402
+          },
+          "nextExpectedAt": "2026-12-19T07:12:00Z",
+          "frames": [
+            {
+              "time": 1797661800,
+              "validUtc": "2026-12-19T06:30:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-east/1797661800.png",
+              "bytes": 58224
+            },
+            {
+              "time": 1797662400,
+              "validUtc": "2026-12-19T06:40:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-east/1797662400.png",
+              "bytes": 57944
+            },
+            {
+              "time": 1797663000,
+              "validUtc": "2026-12-19T06:50:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-east/1797663000.png",
+              "bytes": 58017
+            },
+            {
+              "time": 1797663600,
+              "validUtc": "2026-12-19T07:00:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/oceania-east/1797663600.png",
+              "bytes": 57962
+            }
+          ]
+        }
+      ]
+    },
+    "ecmwfModel": {
+      "schemaVersion": 3,
+      "format": "field-png-3panel",
+      "encoding": "rgb-3panel-tp-uv-radar-pm25",
+      "source": "ECMWF Open Data 0.1deg (CC BY 4.0)",
+      "version": "20261218_12Z",
+      "runUtc": "2026-12-18T12:00:00Z",
+      "publishedAt": "2026-12-19T02:23:36Z",
+      "nextExpectedAt": "2026-12-19T02:30:00Z",
+      "region": "oceania",
+      "bounds": {
+        "lonMin": 105.0,
+        "lonMax": 180.0,
+        "latMin": -50.0,
+        "latMax": 0.0
+      },
+      "ranges": {
+        "tempC": [
+          -50.0,
+          50.0
+        ],
+        "pressureHpa": [
+          900.0,
+          1080.0
+        ],
+        "uMs": [
+          -45.0,
+          45.0
+        ],
+        "vMs": [
+          -45.0,
+          45.0
+        ],
+        "radarDbz": [
+          0.0,
+          70.0
+        ],
+        "precipMaxMmh": 50.0,
+        "pm25MaxUgm3": 350.0
+      },
+      "frames": [
+        {
+          "stepHours": 15,
+          "validUtc": "2026-12-19T03:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/oceania/20261218_12Z/step_015.field.png",
+          "bytes": 792157
+        },
+        {
+          "stepHours": 18,
+          "validUtc": "2026-12-19T06:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/oceania/20261218_12Z/step_018.field.png",
+          "bytes": 818371
+        },
+        {
+          "stepHours": 21,
+          "validUtc": "2026-12-19T09:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/oceania/20261218_12Z/step_021.field.png",
+          "bytes": 805196
+        }
+      ]
+    }
+  },
+  "label": "Oceania",
+  "bounds": {
+    "lonMin": 105.0,
+    "lonMax": 180.0,
+    "latMin": -50.0,
+    "latMax": 0.0
+  },
+  "generatedAt": "2026-12-19T07:04:54Z"
+}

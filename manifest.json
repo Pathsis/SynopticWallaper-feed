@@ -1,0 +1,305 @@
+{
+  "schemaVersion": 2,
+  "layers": {
+    "gfs": {
+      "schemaVersion": 3,
+      "encoding": "rgb-3panel-tp-uv-radar-pm25",
+      "source": "NOAA GFS 0.25deg",
+      "version": "20261218_18Z",
+      "cycleUtc": "2026-12-18T18:00:00Z",
+      "publishedAt": "2026-12-18T22:49:41Z",
+      "nextExpectedAt": "2026-12-19T04:15:00Z",
+      "region": "east-asia",
+      "bounds": {
+        "lonMin": 45.0,
+        "lonMax": 152.0,
+        "latMin": 0.0,
+        "latMax": 62.0
+      },
+      "ranges": {
+        "tempC": [
+          -50.0,
+          50.0
+        ],
+        "pressureHpa": [
+          900.0,
+          1080.0
+        ],
+        "uMs": [
+          -45.0,
+          45.0
+        ],
+        "vMs": [
+          -45.0,
+          45.0
+        ],
+        "radarDbz": [
+          0.0,
+          70.0
+        ],
+        "precipMaxMmh": 50.0,
+        "pm25MaxUgm3": 350.0
+      },
+      "frames": [
+        {
+          "fhr": 0,
+          "validUtc": "2026-12-18T18:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/gfs/east-asia/20261218_18Z/f000.png",
+          "bytes": 519499
+        },
+        {
+          "fhr": 3,
+          "validUtc": "2026-12-18T21:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/gfs/east-asia/20261218_18Z/f003.png",
+          "bytes": 520540
+        },
+        {
+          "fhr": 6,
+          "validUtc": "2026-12-19T00:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/gfs/east-asia/20261218_18Z/f006.png",
+          "bytes": 517026
+        },
+        {
+          "fhr": 9,
+          "validUtc": "2026-12-19T03:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/gfs/east-asia/20261218_18Z/f009.png",
+          "bytes": 511672
+        },
+        {
+          "fhr": 12,
+          "validUtc": "2026-12-19T06:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/gfs/east-asia/20261218_18Z/f012.png",
+          "bytes": 509224
+        }
+      ]
+    },
+    "typhoons": {
+      "version": "4f53cda18c2b",
+      "activeCount": 0,
+      "publishedAt": "2026-12-18T20:55:09Z",
+      "nextExpectedAt": "2026-12-18T23:55:09Z",
+      "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/typhoons/4f53cda18c2b.json"
+    },
+    "radar": {
+      "version": "1797663600",
+      "publishedAt": "2026-12-19T07:04:54Z",
+      "nextExpectedAt": "2026-12-19T07:12:00Z",
+      "region": "east-asia",
+      "source": "rainviewer",
+      "bounds": {
+        "lonMin": 67.5,
+        "lonMax": 157.5,
+        "latMin": 0.0,
+        "latMax": 55.7765736
+      },
+      "frames": [
+        {
+          "time": 1797661800,
+          "validUtc": "2026-12-19T06:30:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/east-asia/1797661800.png",
+          "bytes": 257437
+        },
+        {
+          "time": 1797662400,
+          "validUtc": "2026-12-19T06:40:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/east-asia/1797662400.png",
+          "bytes": 259523
+        },
+        {
+          "time": 1797663000,
+          "validUtc": "2026-12-19T06:50:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/east-asia/1797663000.png",
+          "bytes": 257023
+        },
+        {
+          "time": 1797663600,
+          "validUtc": "2026-12-19T07:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/east-asia/1797663600.png",
+          "bytes": 256626
+        }
+      ],
+      "regions": [
+        {
+          "id": "east-asia",
+          "source": "rainviewer",
+          "bounds": {
+            "lonMin": 67.5,
+            "lonMax": 157.5,
+            "latMin": 0.0,
+            "latMax": 55.7765736
+          },
+          "nextExpectedAt": "2026-12-19T07:12:00Z",
+          "frames": [
+            {
+              "time": 1797661800,
+              "validUtc": "2026-12-19T06:30:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/east-asia/1797661800.png",
+              "bytes": 257437
+            },
+            {
+              "time": 1797662400,
+              "validUtc": "2026-12-19T06:40:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/east-asia/1797662400.png",
+              "bytes": 259523
+            },
+            {
+              "time": 1797663000,
+              "validUtc": "2026-12-19T06:50:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/east-asia/1797663000.png",
+              "bytes": 257023
+            },
+            {
+              "time": 1797663600,
+              "validUtc": "2026-12-19T07:00:00Z",
+              "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/radar/east-asia/1797663600.png",
+              "bytes": 256626
+            }
+          ]
+        }
+      ]
+    },
+    "ecmwfTemp": {
+      "format": "ecm1-gzip",
+      "version": "20261218_12Z",
+      "runUtc": "2026-12-18T12:00:00Z",
+      "publishedAt": "2026-12-19T02:23:36Z",
+      "nextExpectedAt": "2026-12-19T02:30:00Z",
+      "region": "east-asia",
+      "bounds": {
+        "lonMin": 45.0,
+        "lonMax": 152.0,
+        "latMin": 0.0,
+        "latMax": 62.0
+      },
+      "frames": [
+        {
+          "stepHours": 15,
+          "validUtc": "2026-12-19T03:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/east-asia/20261218_12Z/step_015.bin.gz",
+          "bytes": 438828
+        },
+        {
+          "stepHours": 18,
+          "validUtc": "2026-12-19T06:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/east-asia/20261218_12Z/step_018.bin.gz",
+          "bytes": 432152
+        },
+        {
+          "stepHours": 21,
+          "validUtc": "2026-12-19T09:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/east-asia/20261218_12Z/step_021.bin.gz",
+          "bytes": 435577
+        }
+      ]
+    },
+    "ecmwfModel": {
+      "schemaVersion": 3,
+      "format": "field-png-3panel",
+      "encoding": "rgb-3panel-tp-uv-radar-pm25",
+      "source": "ECMWF Open Data 0.1deg (CC BY 4.0)",
+      "version": "20261218_12Z",
+      "runUtc": "2026-12-18T12:00:00Z",
+      "publishedAt": "2026-12-19T02:23:36Z",
+      "nextExpectedAt": "2026-12-19T02:30:00Z",
+      "region": "east-asia",
+      "bounds": {
+        "lonMin": 45.0,
+        "lonMax": 152.0,
+        "latMin": 0.0,
+        "latMax": 62.0
+      },
+      "ranges": {
+        "tempC": [
+          -50.0,
+          50.0
+        ],
+        "pressureHpa": [
+          900.0,
+          1080.0
+        ],
+        "uMs": [
+          -45.0,
+          45.0
+        ],
+        "vMs": [
+          -45.0,
+          45.0
+        ],
+        "radarDbz": [
+          0.0,
+          70.0
+        ],
+        "precipMaxMmh": 50.0,
+        "pm25MaxUgm3": 350.0
+      },
+      "frames": [
+        {
+          "stepHours": 15,
+          "validUtc": "2026-12-19T03:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/east-asia/20261218_12Z/step_015.field.png",
+          "bytes": 1643427
+        },
+        {
+          "stepHours": 18,
+          "validUtc": "2026-12-19T06:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/east-asia/20261218_12Z/step_018.field.png",
+          "bytes": 1625290
+        },
+        {
+          "stepHours": 21,
+          "validUtc": "2026-12-19T09:00:00Z",
+          "file": "https://gcore.jsdelivr.net/gh/Pathsis/SynopticWallaper-feed@feed-data/ecmwf/east-asia/20261218_12Z/step_021.field.png",
+          "bytes": 1625965
+        }
+      ]
+    }
+  },
+  "generatedAt": "2026-12-19T07:04:54Z",
+  "defaultRegion": "east-asia",
+  "regions": {
+    "east-asia": {
+      "id": "east-asia",
+      "label": "East Asia",
+      "bounds": {
+        "lonMin": 45.0,
+        "lonMax": 152.0,
+        "latMin": 0.0,
+        "latMax": 62.0
+      },
+      "manifest": "regions/east-asia/manifest.json"
+    },
+    "north-america": {
+      "id": "north-america",
+      "label": "North America",
+      "bounds": {
+        "lonMin": -170.0,
+        "lonMax": -50.0,
+        "latMin": 5.0,
+        "latMax": 75.0
+      },
+      "manifest": "regions/north-america/manifest.json"
+    },
+    "europe": {
+      "id": "europe",
+      "label": "Europe",
+      "bounds": {
+        "lonMin": -15.0,
+        "lonMax": 45.0,
+        "latMin": 30.0,
+        "latMax": 72.0
+      },
+      "manifest": "regions/europe/manifest.json"
+    },
+    "oceania": {
+      "id": "oceania",
+      "label": "Oceania",
+      "bounds": {
+        "lonMin": 105.0,
+        "lonMax": 180.0,
+        "latMin": -50.0,
+        "latMax": 0.0
+      },
+      "manifest": "regions/oceania/manifest.json"
+    }
+  }
+}
