@@ -32,6 +32,15 @@ class ManifestMergeTest(unittest.TestCase):
         self.assertIn("b", merged["regions"])
 
 
+class RemovalMergeTest(unittest.TestCase):
+    def test_region_merge_can_remove_retired_layer(self):
+        remote = {"schemaVersion": 2, "layers": {"radar": {"v": 1}, "gfs": {"v": 1}}}
+        local = {"schemaVersion": 2, "layers": {"gfs": {"v": 1}}}
+        merged = pf.merge_manifest_for_upload(local, remote, {"kind": "region", "layer_keys": ["radar"]})
+        self.assertNotIn("radar", merged["layers"])
+        self.assertIn("gfs", merged["layers"])
+
+
 class GeometryTest(unittest.TestCase):
     def test_equirect_rows_warp_keeps_endpoints_and_shape(self):
         src = np.arange(10, dtype=np.float32)[:, None] * np.ones((1, 3), dtype=np.float32)

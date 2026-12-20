@@ -1,4 +1,4 @@
-name: Pack Doppler Radar (RainViewer)
+name: Pack Open Radar (NOAA MRMS / DWD)
 
 on:
   # Production scheduling is handled by Cloudflare Worker `synoptic-feed-cron`.
@@ -6,7 +6,7 @@ on:
     inputs:
       layers:
         description: "Layers to check/pack (comma-separated)"
-        default: "radar,radarus,radareu"
+        default: "radarus,radareu"
         required: true
       regions:
         description: "Region shards to check/pack (comma-separated)"
@@ -64,7 +64,7 @@ jobs:
             echo "base=https://gcore.jsdelivr.net/gh/${{ github.repository }}@feed-data" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Probe and stitch new radar frame
+      - name: Probe and stitch new open radar frame
         timeout-minutes: 4
         env:
           FEED_ASSET_BASE_URL: ${{ steps.asset_base.outputs.base }}
@@ -74,7 +74,7 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
-          LAYERS="${{ inputs.layers || 'radar,radarus,radareu' }}"
+          LAYERS="${{ inputs.layers || 'radarus,radareu' }}"
           REGIONS="${{ inputs.regions || 'east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia' }}"
           for EXTRA in southeast-asia mediterranean central-asia; do
             case ",$REGIONS," in

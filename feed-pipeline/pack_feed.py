@@ -366,6 +366,8 @@ def merge_manifest_for_upload(
         for key in keys:
             if key in local_layers:
                 merged_layers[key] = copy.deepcopy(local_layers[key])
+            else:
+                merged_layers.pop(key, None)
         for key, value in local_manifest.items():
             if key != "layers":
                 merged[key] = copy.deepcopy(value)
@@ -382,6 +384,8 @@ def merge_manifest_for_upload(
         for key in keys:
             if key in local_layers:
                 merged_layers[key] = copy.deepcopy(local_layers[key])
+            else:
+                merged_layers.pop(key, None)
         for key, value in local_manifest.items():
             if key not in ("regions", "layers"):
                 merged[key] = copy.deepcopy(value)
@@ -2290,8 +2294,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="SynopticWeather unified feed packager")
     parser.add_argument(
         "--layers",
-        default="gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,typhoons",
-        help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfmodel,radar,typhoons",
+        default="gfs,ecmwf,ecmwfmodel,hrrr,radarus,radareu,typhoons",
+        help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfmodel,hrrr,radarus,radareu,typhoons",
     )
     parser.add_argument(
         "--regions",
@@ -2334,7 +2338,6 @@ def main() -> int:
         ("ecmwf", "ecmwfTemp", pack_ecmwf_layer),
         ("ecmwfmodel", "ecmwfModel", pack_ecmwf_model_layer),
         ("hrrr", "hrrr", pack_hrrr_layer),
-        ("radar", "radar", pack_radar_layer),
         ("radarus", "radarUs", pack_radar_mrms_layer),
         ("radareu", "radarEu", pack_radar_dwd_layer),
         ("typhoons", "typhoons", pack_typhoons_layer),
@@ -2355,6 +2358,12 @@ def main() -> int:
         layers = region_manifest.setdefault("layers", {})
         region_changed = False
         changed_manifest_keys: set[str] = set()
+        # RainViewer is no longer a baseline feed layer; it is an optional client-side enhancement.
+        # Remove any previously published `radar` layer from shards on the next run.
+        if "radar" not in requested_layers and layers.pop("radar", None) is not None:
+            region_changed = True
+            any_changed = True
+            changed_manifest_keys.add("radar")
         for cli_name, manifest_key, fn in runners:
             if cli_name not in requested_layers:
                 continue
