@@ -1,0 +1,9 @@
+# Deploy with Wrangler login or CLOUDFLARE_ACCOUNT_ID; do not commit account IDs.
+name = "synoptic-legal"
+main = "legal-worker.js"
+compatibility_date = "2026-12-20"
+workers_dev = true
+
+routes = [
+  { pattern = "synoptic.pathos.page", custom_domain = true }
+]

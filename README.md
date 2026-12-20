@@ -4,6 +4,19 @@ Public pipeline repository for the **SynopticWallpaper / SynopticWallpaper** And
 GitHub Actions pack upstream weather data into an app-ready CDN feed: a `manifest.json` plus
 immutable, versioned assets.
 
+## Public legal pages
+
+- Privacy Policy: https://synoptic.pathos.page/privacy
+- Terms of Use: https://synoptic.pathos.page/terms
+- Landing page: https://synoptic.pathos.page/
+
+Served by Cloudflare Worker `synoptic-legal` (source `feed-pipeline/legal-worker.js`, config
+`feed-pipeline/wrangler.legal.toml`) on the custom domain `synoptic.pathos.page` in zone
+`pathos.page`. Deploy with `cd feed-pipeline && wrangler deploy -c wrangler.legal.toml`.
+The pages are minimal bilingual (English + 中文) static HTML with no scripts or external assets,
+and should be kept aligned with the app's in-app Privacy Policy / Terms / Disclaimer pages.
+Also supports `/privacy.html` and `/terms.html` aliases.
+
 ## Production deployment (Cloudflare R2 — active)
 
 The production feed is served from **`https://feed.pathos.page`**. The versioned API gateway
