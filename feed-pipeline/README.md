@@ -2,7 +2,7 @@
 
 > **当前生产配置（必须保留，供后续维护者/AI 了解）**
 >
-> - 版本化 API 网关：`https://api.synoptic.pathos.page/v1`（旧版完整 feed，包含 RainViewer `radar` 层，客户端默认）与 `/v2`（从 manifest 去掉 RainViewer 并屏蔽其雷达资产）；Worker `synoptic-api` 第一阶段无鉴权代理现有公开 feed，后续切换私有 R2 + 鉴权；部署见 `feed-pipeline/wrangler.toml`
+> - 版本化 API 网关：`https://api.synoptic.pathos.page/v1`（旧版完整 feed，包含 RainViewer `radar` 层，客户端默认）与 `/v2`（从 manifest 去掉 RainViewer、屏蔽其雷达资产，并加入新加坡 NEA `radarSg`）；Worker `synoptic-api` 第一阶段无鉴权代理现有公开 feed，后续切换私有 R2 + 鉴权；部署见 `feed-pipeline/wrangler.toml`
 > - 生产 Feed 根地址：`https://feed.pathos.page`
 > - Cloudflare Account ID：`33c419b7cccaf4c20e6cbccdd5fa6314`
 > - R2 Bucket：`synopticwallaper-feed`（WNAM），自定义域 `feed.pathos.page`（zone `pathos.page`，CNAME `feed` 自动创建）
@@ -42,6 +42,7 @@
 | `ecmwfTemp` | ECMWF Open Data 0.1° `2t` | 每日 4 次（滞后 6–8h） | 按区域裁剪并写入 `ecmwf/<region>/<run>/`，仅 Range 拉取 `2t` 打包为 `ECM1`（文件头写入该区域 bounds） |
 | `radar` | RainViewer 多普勒雷达（按区域多槽位：东亚 z4 4×3 瓦片 2048×1536；东南亚 z5 高清槽位：西槽 4×4 瓦片 2048×2048、东槽 1×4 瓦片 512×2048；北美/欧洲/大洋洲 z5） | 约每 10 分钟 | 对比 `past[-1].time`，拼接新增帧；`layers.radar.regions[]` 含 `id/source/bounds/frames/nextExpectedAt` |
 | `radarUs` | NOAA MRMS CONUS 组合反射率 | 约 4–6 分钟 | `radar/north-america-us/<ts>.png`，北在上 RGBA PNG |
+| `radarSg` | 新加坡 NEA 480 km 天气雷达图像（data.gov.sg Open Data Licence，可商用署名） | 约 5 分钟 | `radar/southeast-asia-sg/<ts>.png`，仅 V2 manifest 暴露 |
 | `radarEu` | DWD RADOLAN WN 中欧雷达 | 约 5 分钟 | `radar/europe-dwd/<ts>.png`，北在上 RGBA PNG（`pack_dwd_rv_frame_png` 末尾翻转） |
 | `ecmwfModel` | ECMWF Open Data 0.1° 全要素（2t/msl/10u/10v/tprate） | 每日 4 次 | `ecmwf/<region>/<run>/step_XXX.field.png` 3-panel PNG |
 | `hrrr` | NOAA HRRR 3 km CONUS 全要素 | 每小时 | `hrrr/<run>/f{000..002}.png`，采样南→北后翻转输出北在上 |

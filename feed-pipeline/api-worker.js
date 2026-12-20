@@ -43,11 +43,19 @@ function isRegionManifestKey(key) {
   return key === "manifest.json" || /^regions\/[^/]+\/manifest\.json$/.test(key);
 }
 
-function stripRainViewerFromManifest(manifest) {
+function isNeaSgRadarKey(key) {
+  return key.startsWith("radar/southeast-asia-sg/");
+}
+
+function filterManifestForVersion(manifest, version) {
   if (!manifest || typeof manifest !== "object") return manifest;
   const copy = JSON.parse(JSON.stringify(manifest));
   if (copy.layers && typeof copy.layers === "object") {
-    delete copy.layers.radar;
+    if (version === "v2") {
+      delete copy.layers.radar;
+    } else {
+      delete copy.layers.radarSg;
+    }
   }
   return copy;
 }
@@ -102,14 +110,16 @@ export default {
       return jsonResponse({ error: "not_found" }, 404, version);
     }
 
-    // V2 excludes RainViewer radar assets as well as the manifest layer.
-    if (version === "v2" && isRainViewerRadarKey(key)) {
+    // V2 excludes RainViewer radar assets; V1 stays the legacy feed and excludes NEA radarSg.
+    if ((version === "v2" && isRainViewerRadarKey(key)) ||
+        (version === "v1" && isNeaSgRadarKey(key))) {
       return jsonResponse({ error: "not_found", key }, 404, version);
     }
+    const needsManifestFilter = isRegionManifestKey(key) && (version === "v1" || version === "v2");
 
     const upstreamUrl = new URL(`/${key}`, "https://feed.pathos.page");
     const upstreamIfNoneMatch =
-      version === "v2" && isRegionManifestKey(key) ? "" : (request.headers.get("If-None-Match") || "");
+      needsManifestFilter ? "" : (request.headers.get("If-None-Match") || "");
     const upstream = await fetch(upstreamUrl.toString(), {
       method: request.method,
       headers: {
@@ -134,9 +144,9 @@ export default {
     headers.delete("set-cookie");
     headers.delete("cf-ray");
 
-    if (version === "v2" && isRegionManifestKey(key)) {
+    if (needsManifestFilter) {
       const upstreamText = await upstream.text();
-      const cleaned = stripRainViewerFromManifest(JSON.parse(upstreamText));
+      const cleaned = filterManifestForVersion(JSON.parse(upstreamText), version);
       const bodyText = JSON.stringify(cleaned);
       const etag = `"${await sha1Hex(bodyText)}"`;
       headers.set("ETag", etag);
