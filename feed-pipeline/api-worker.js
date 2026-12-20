@@ -1,49 +1,55 @@
 // Cloudflare Worker: versioned data-plane gateway for SynopticWeather.
-// Current stage (stage 1): proxies the existing edge-cached public feed under /v1 without
-// authentication so the versioned API URL is live immediately.
-// Later commercial stage: verify Play entitlement/device token here and read private R2.
 //
-// Routes:
-//   GET /v1/app/config
-//   GET /v1/health
-//   GET /v1/manifest.json
-//   GET /v1/regions/<region>/manifest.json
-//   GET /v1/<immutable-asset-path>
+// API versions:
+//   /v1/* -> legacy combined feed (includes the RainViewer `radar` layer; current default)
+//   /v2/* -> feed without the RainViewer `radar` layer (open radarUs/radarEu only)
+//
+// Current stage: unauthenticated, proxying the existing edge-cached public feed.
+// Later commercial stage: verify Play entitlement/device token here and read private R2.
 
-const API_VERSION = "v1";
+const API_VERSIONS = new Set(["v1", "v2"]);
 
-function jsonResponse(body, status = 200) {
+function jsonResponse(body, status = 200, version = "v1") {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
-      "X-API-Version": API_VERSION,
+      "X-API-Version": version,
     },
   });
 }
 
-function assetHeaders(obj, request) {
-  const headers = new Headers();
-  const meta = obj.httpMetadata || {};
-  headers.set("Content-Type", meta.contentType || "application/octet-stream");
-  headers.set("ETag", obj.httpEtag || `"${obj.etag}"`);
-  headers.set("X-API-Version", API_VERSION);
-  if (meta.cacheControl) {
-    headers.set("Cache-Control", meta.cacheControl);
-  } else if (request && request.headers.get("X-API-Version")) {
-    headers.set("Cache-Control", "public, max-age=60");
-  }
-  if (meta.contentDisposition) headers.set("Content-Disposition", meta.contentDisposition);
-  if (meta.contentLanguage) headers.set("Content-Language", meta.contentLanguage);
-  return headers;
+function etagMatches(ifNoneMatch, etagValue) {
+  if (!ifNoneMatch || !etagValue) return false;
+  const raw = ifNoneMatch.trim().replace(/^W\//, "").replace(/^"|"$/g, "");
+  const current = String(etagValue).replace(/^"|"$/g, "");
+  return raw === current || ifNoneMatch.trim() === "*";
 }
 
-function etagMatches(ifNoneMatch, obj) {
-  if (!ifNoneMatch) return false;
-  const raw = ifNoneMatch.trim().replace(/^W\//, "").replace(/^"|"$/g, "");
-  const current = String(obj.etag || "").replace(/^"|"$/g, "");
-  return raw === current || ifNoneMatch.trim() === "*";
+async function sha1Hex(text) {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-1", bytes);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function isRainViewerRadarKey(key) {
+  return key.startsWith("radar/") &&
+    !key.startsWith("radar/north-america-us/") &&
+    !key.startsWith("radar/europe-dwd/");
+}
+
+function isRegionManifestKey(key) {
+  return key === "manifest.json" || /^regions\/[^/]+\/manifest\.json$/.test(key);
+}
+
+function stripRainViewerFromManifest(manifest) {
+  if (!manifest || typeof manifest !== "object") return manifest;
+  const copy = JSON.parse(JSON.stringify(manifest));
+  if (copy.layers && typeof copy.layers === "object") {
+    delete copy.layers.radar;
+  }
+  return copy;
 }
 
 export default {
@@ -55,37 +61,52 @@ export default {
       return jsonResponse({ error: "method_not_allowed" }, 405);
     }
 
-    if (path === "/v1/health" || path === "/v1/health/") {
-      return jsonResponse({ ok: true, apiVersion: API_VERSION, time: new Date().toISOString() });
-    }
-
-    if (path === "/v1/app/config" || path === "/v1/app/config/") {
-      return jsonResponse({
-        apiVersion: API_VERSION,
-        minSupportedVersionCode: 0,
-        authRequired: false,
-        maintenance: false,
-        message: "",
-      });
-    }
-
-    if (!path.startsWith(`/${API_VERSION}/`)) {
-      return jsonResponse({ error: "not_found", apiVersion: API_VERSION }, 404);
-    }
-
-    // Strip the /v1 prefix and resolve the immutable object key in R2.
-    let key = path.slice(`/${API_VERSION}/`.length);
-    try {
-      key = decodeURIComponent(key);
-    } catch {
-      return jsonResponse({ error: "bad_path" }, 400);
-    }
-    if (!key || key.includes("..") || key.startsWith("/")) {
+    const match = path.match(/^\/(v1|v2)(?:\/|$)/);
+    if (!match) {
       return jsonResponse({ error: "not_found" }, 404);
     }
+    const version = match[1];
+    if (!API_VERSIONS.has(version)) {
+      return jsonResponse({ error: "not_found" }, 404, version);
+    }
 
-    // Stage 1 gateway: proxy the existing edge-cached public feed while the API layer is
-    // being brought online. Later stages switch this to private R2 + entitlement validation.
+    if (path === `/${version}/health` || path === `/${version}/health/`) {
+      return jsonResponse(
+        { ok: true, apiVersion: version, time: new Date().toISOString() },
+        200,
+        version
+      );
+    }
+
+    if (path === `/${version}/app/config` || path === `/${version}/app/config/`) {
+      return jsonResponse(
+        {
+          apiVersion: version,
+          minSupportedVersionCode: 0,
+          authRequired: false,
+          maintenance: false,
+          message: "",
+        },
+        200,
+        version
+      );
+    }
+
+    let key;
+    try {
+      key = decodeURIComponent(path.slice(`/${version}/`.length));
+    } catch {
+      return jsonResponse({ error: "bad_path" }, 400, version);
+    }
+    if (!key || key.includes("..") || key.startsWith("/")) {
+      return jsonResponse({ error: "not_found" }, 404, version);
+    }
+
+    // V2 excludes RainViewer radar assets as well as the manifest layer.
+    if (version === "v2" && isRainViewerRadarKey(key)) {
+      return jsonResponse({ error: "not_found", key }, 404, version);
+    }
+
     const upstreamUrl = new URL(`/${key}`, "https://feed.pathos.page");
     const upstream = await fetch(upstreamUrl.toString(), {
       method: request.method,
@@ -99,12 +120,41 @@ export default {
       },
     });
     if (!upstream.ok && upstream.status !== 304) {
-      return jsonResponse({ error: "not_found", key }, upstream.status === 404 ? 404 : 502);
+      return jsonResponse(
+        { error: "not_found", key },
+        upstream.status === 404 ? 404 : 502,
+        version
+      );
     }
+
     const headers = new Headers(upstream.headers);
-    headers.set("X-API-Version", API_VERSION);
+    headers.set("X-API-Version", version);
     headers.delete("set-cookie");
     headers.delete("cf-ray");
+
+    if (version === "v2" && isRegionManifestKey(key)) {
+      if (upstream.status === 304) {
+        return new Response(null, { status: 304, headers });
+      }
+      const upstreamText = await upstream.text();
+      const cleaned = stripRainViewerFromManifest(JSON.parse(upstreamText));
+      const bodyText = JSON.stringify(cleaned);
+      const etag = `"${await sha1Hex(bodyText)}"`;
+      headers.set("ETag", etag);
+      headers.set("Content-Type", "application/json; charset=utf-8");
+      headers.set("Cache-Control", "public, max-age=60");
+      headers.delete("Content-Length");
+      headers.delete("Content-Encoding");
+      if (etagMatches(request.headers.get("If-None-Match"), etag)) {
+        return new Response(null, { status: 304, headers });
+      }
+      if (request.method === "HEAD") {
+        headers.set("Content-Length", String(new TextEncoder().encode(bodyText).length));
+        return new Response(null, { status: 200, headers });
+      }
+      return new Response(bodyText, { status: 200, headers });
+    }
+
     return new Response(request.method === "HEAD" ? null : upstream.body, {
       status: upstream.status,
       headers,

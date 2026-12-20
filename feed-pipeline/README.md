@@ -2,7 +2,7 @@
 
 > **当前生产配置（必须保留，供后续维护者/AI 了解）**
 >
-> - 版本化 API 网关：`https://api.synoptic.pathos.page/v1`（Worker `synoptic-api`；第一阶段无鉴权，`/v1/<key>` 代理现有公开 feed，后续切换私有 R2 + 鉴权；部署见 `feed-pipeline/wrangler.toml`）
+> - 版本化 API 网关：`https://api.synoptic.pathos.page/v1`（旧版完整 feed，包含 RainViewer `radar` 层，客户端默认）与 `/v2`（从 manifest 去掉 RainViewer 并屏蔽其雷达资产）；Worker `synoptic-api` 第一阶段无鉴权代理现有公开 feed，后续切换私有 R2 + 鉴权；部署见 `feed-pipeline/wrangler.toml`
 > - 生产 Feed 根地址：`https://feed.pathos.page`
 > - Cloudflare Account ID：`33c419b7cccaf4c20e6cbccdd5fa6314`
 > - R2 Bucket：`synopticwallaper-feed`（WNAM），自定义域 `feed.pathos.page`（zone `pathos.page`，CNAME `feed` 自动创建）

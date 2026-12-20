@@ -7,9 +7,10 @@ immutable, versioned assets.
 ## Production deployment (Cloudflare R2 — active)
 
 The production feed is served from **`https://feed.pathos.page`**. The versioned API gateway
-is **`https://api.synoptic.pathos.page/v1`** (Worker `synoptic-api`; stage 1 is unauthenticated
-and proxies `/v1/<key>` to the existing public feed; R2 binding is reserved for the private
-authenticated stage).
+is **`https://api.synoptic.pathos.page/v1`** (legacy combined feed including the RainViewer
+`radar` layer) and **`https://api.synoptic.pathos.page/v2`** (same feed with RainViewer stripped
+from manifests and its radar assets blocked). Worker `synoptic-api`; stage 1 is unauthenticated
+and proxies to the existing public feed; R2 binding is reserved for the private authenticated stage.
 The Android app tries the versioned API first and temporarily falls back to the public feed.
 
 The production feed is served from **`https://feed.pathos.page`**. The Android app's built-in
@@ -68,7 +69,7 @@ After a run, verify live output on `https://feed.pathos.page/manifest.json` and 
 | `ecmwfTemp` | ECMWF Open Data 0.1° 2 m temperature | 4 runs/day | `ecmwf/<region>/<run>/step_XXX.bin.gz` (ECM1 binary, gzip) — legacy fallback |
 | `ecmwfModel` | ECMWF Open Data 0.1° full surface (2t, msl, 10u, 10v, tprate) | 4 runs/day | `ecmwf/<region>/<run>/step_XXX.field.png` (3-panel RGB PNG) |
 | `hrrr` | NOAA HRRR 3 km CONUS surface field | hourly (`f000..f002`) | `hrrr/<run>/f{000..002}.png` (3-panel RGB PNG, north-first) |
-| `radar` (retired baseline; optional client enhancement) | RainViewer Doppler radar, regional slots (East Asia z4 4×3 = 2048×1536; Southeast Asia z5 4×4 (2048×2048) + z5 1×4 (512×2048) high-res slots; NA/Europe/Oceania z5) | ~10 min | `radar/<slot>/<unix-time>.png`; regional slots in `layers.radar.regions[]` |
+| `radar` (V1 only; stripped from V2) | RainViewer Doppler radar, regional slots (East Asia z4 4×3 = 2048×1536; Southeast Asia z5 4×4 (2048×2048) + z5 1×4 (512×2048) high-res slots; NA/Europe/Oceania z5) | ~10 min | `radar/<slot>/<unix-time>.png`; regional slots in `layers.radar.regions[]` |
 | `radarUs` | NOAA MRMS CONUS composite reflectivity | ~4–6 min | `radar/north-america-us/<unix-time>.png` (RGBA PNG, north-first) |
 | `radarEu` | DWD RADOLAN WN central-Europe composite | ~5 min | `radar/europe-dwd/<unix-time>.png` (RGBA PNG, north-first) |
 | `typhoons` | CMA typhoon service (`typhoon.nmc.cn`) | 30 min when active, 3 h otherwise | `typhoons/<hash>.json` |
@@ -78,7 +79,7 @@ existing manifest loaded from `FEED_PUBLIC_BASE_URL` and skips layers whose vers
 
 ### Image orientation / geometry invariants
 
-- RainViewer is an optional client-side enhancement with user-supplied authorization; baseline radar layers are only `radarUs` (NOAA MRMS) and `radarEu` (DWD). All 3-panel model PNGs (`gfs`, `ecmwfModel`, `hrrr`) and radar PNGs are **north-first** (row 0 is
+- V1 includes the legacy server-stitched RainViewer `radar` layer; V2 strips it and keeps only `radarUs` (NOAA MRMS) and `radarEu` (DWD). All 3-panel model PNGs (`gfs`, `ecmwfModel`, `hrrr`) and radar PNGs are **north-first** (row 0 is
   the northern edge), matching `WeatherField.decode` and `Radar` drawing in the app.
 - HRRR and DWD source grids are sampled south-to-north first, then flipped before PNG encoding.
   Regression: do not remove the `[::-1, :]` row flips in `pack_feed.py`.
@@ -112,7 +113,7 @@ subregions: South Asia reuses the East Asia shard, while Southeast Asia has its 
 
 ## Android client consumption notes
 
-- Versioned API root: `https://api.synoptic.pathos.page/v1/` (`/health`, `/app/config`, `/manifest.json`, `/regions/...`, immutable asset paths)
+- Versioned API roots: `https://api.synoptic.pathos.page/v1/` (legacy feed with RainViewer radar layer, app default) and `/v2/` (same feed without RainViewer radar layer/assets)
 - Root manifest URL: `https://feed.pathos.page/manifest.json` (or `https://feed.pathos.page` as base).
 - Client sends `If-None-Match`; 304 means no layer work. Only changed versions/frames download.
 - `nextExpectedAt` hints drive cadence; stale radar (>45 min) falls back to direct RainViewer.
