@@ -100,9 +100,7 @@ REGIONS: dict[str, dict[str, Any]] = {
 # Production deployment configuration (see README.md / feed-pipeline/README.md).
 # Secrets are supplied only by GitHub Actions repository secrets; never put secret keys here.
 PRODUCTION_FEED_PUBLIC_URL = "https://feed.pathos.page"
-PRODUCTION_CLOUDFLARE_ACCOUNT_ID = "33c419b7cccaf4c20e6cbccdd5fa6314"
 PRODUCTION_R2_BUCKET = "synopticwallaper-feed"
-PRODUCTION_R2_ENDPOINT = "https://33c419b7cccaf4c20e6cbccdd5fa6314.r2.cloudflarestorage.com"
 # Required GitHub Actions secrets on Pathsis/SynopticWallaper-feed:
 # FEED_PUBLIC_BASE_URL, R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
 

@@ -119,17 +119,22 @@ export default {
     const upstreamUrl = new URL(`/${key}`, "https://feed.pathos.page");
     const upstreamIfNoneMatch =
       needsManifestFilter ? "" : (request.headers.get("If-None-Match") || "");
-    const upstream = await fetch(upstreamUrl.toString(), {
-      method: request.method,
-      headers: {
-        "If-None-Match": upstreamIfNoneMatch,
-        "Accept-Encoding": request.headers.get("Accept-Encoding") || "gzip",
-      },
-      cf: {
-        cacheEverything: true,
-        cacheTtl: key.endsWith("manifest.json") ? 60 : 604800,
-      },
-    });
+    let upstream;
+    try {
+      upstream = await fetch(upstreamUrl.toString(), {
+        method: request.method,
+        headers: {
+          "If-None-Match": upstreamIfNoneMatch,
+          "Accept-Encoding": request.headers.get("Accept-Encoding") || "gzip",
+        },
+        cf: {
+          cacheEverything: true,
+          cacheTtl: key.endsWith("manifest.json") ? 60 : 604800,
+        },
+      });
+    } catch {
+      return jsonResponse({ error: "upstream_unavailable", key }, 502, version);
+    }
     if (!upstream.ok && upstream.status !== 304) {
       return jsonResponse(
         { error: "not_found", key },
@@ -145,7 +150,13 @@ export default {
 
     if (needsManifestFilter) {
       const upstreamText = await upstream.text();
-      const cleaned = filterManifestForVersion(JSON.parse(upstreamText), version);
+      let parsedUpstream;
+      try {
+        parsedUpstream = JSON.parse(upstreamText);
+      } catch {
+        return jsonResponse({ error: "upstream_invalid_manifest", key }, 502, version);
+      }
+      const cleaned = filterManifestForVersion(parsedUpstream, version);
       const bodyText = JSON.stringify(cleaned);
       const etag = `"${await sha1Hex(bodyText)}"`;
       headers.set("ETag", etag);

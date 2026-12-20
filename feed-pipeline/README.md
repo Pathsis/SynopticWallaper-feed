@@ -4,9 +4,9 @@
 >
 > - 版本化 API 网关：`https://api.synoptic.pathos.page/v1`（旧版完整 feed，包含 RainViewer `radar` 层，增强开启时客户端使用）与 `/v2`（从 manifest 去掉 RainViewer、屏蔽其雷达资产，增强关闭时客户端使用）；Worker `synoptic-api` 第一阶段无鉴权代理现有公开 feed，后续切换私有 R2 + 鉴权；部署见 `feed-pipeline/wrangler.toml`
 > - 生产 Feed 根地址：`https://feed.pathos.page`
-> - Cloudflare Account ID：`33c419b7cccaf4c20e6cbccdd5fa6314`
+> - Cloudflare Account ID：`<CLOUDFLARE_ACCOUNT_ID>`
 > - R2 Bucket：`synopticwallaper-feed`（WNAM），自定义域 `feed.pathos.page`（zone `pathos.page`，CNAME `feed` 自动创建）
-> - R2 S3 Endpoint：`https://33c419b7cccaf4c20e6cbccdd5fa6314.r2.cloudflarestorage.com`
+> - R2 S3 Endpoint：`https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com`
 > - R2 API Token 名称：`synopticwallaper-feed-upload`（Account API Token，权限仅 `对象读和写` + 绑定该 bucket）
 > - 密钥只保存在 `Pathsis/SynopticWallaper-feed` 的 GitHub Actions Secrets：`FEED_PUBLIC_BASE_URL`、`R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`；**不要把密钥写进仓库**
 > - 当前生产模式：`R2_BUCKET` 存在 → 两个 workflow 不上传 `feed-data` 分支，直接上传 R2；manifest/资产用相对路径，客户端以 `https://feed.pathos.page` 为根解析
@@ -62,7 +62,7 @@
 ### Scheduler and retention (Cloudflare)
 
 - **Worker cron dispatcher:** `synoptic-feed-cron` (code: `feed-pipeline/worker-cron.js`, deployed URL
-  `https://synoptic-feed-cron.kmt007.workers.dev`). Cron trigger `*/5 * * * *` UTC:
+  `https://synoptic-feed-cron.<workers-subdomain>.workers.dev`). Cron trigger `*/5 * * * *` UTC:
   - every 5 min: `feed-radar.yml`
   - every 15 min (`minute % 15 == 0`): `feed-models.yml`; at `:00` one combined run includes
     `gfs,ecmwf,ecmwfmodel,hrrr,typhoons`, at `:15/:30/:45` only fast `hrrr,typhoons`

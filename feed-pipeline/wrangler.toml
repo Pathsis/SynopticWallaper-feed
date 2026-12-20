@@ -1,7 +1,7 @@
+# Deploy with Wrangler login or CLOUDFLARE_ACCOUNT_ID; do not commit account IDs.
 name = "synoptic-api"
 main = "api-worker.js"
 compatibility_date = "2026-12-20"
-account_id = "33c419b7cccaf4c20e6cbccdd5fa6314"
 workers_dev = true
 
 routes = [
