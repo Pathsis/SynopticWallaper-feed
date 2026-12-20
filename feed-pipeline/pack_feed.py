@@ -2075,6 +2075,34 @@ def stitch_rainviewer_frame(host: str, frame_path: str, cfg: dict[str, Any]) -> 
     return buf.getvalue()
 
 
+def remote_immutable_asset_bytes(rel_path: str) -> int | None:
+    """Returns size of an already-published immutable radar frame, if present.
+
+    Manifests can be rebuilt or a layer re-enabled after a reset; reusing the existing
+    timestamped object avoids re-stitching every historical frame and tripping upstream
+    tile rate limits.
+    """
+    if r2_configured():
+        bucket = os.environ.get("R2_BUCKET", "").strip()
+        try:
+            head = r2_client().head_object(Bucket=bucket, Key=rel_path)
+            size = int(head.get("ContentLength") or 0)
+            return size if size > 500 else None
+        except Exception:
+            return None
+    state_url = os.environ.get("FEED_PUBLIC_BASE_URL", "").strip()
+    if not state_url:
+        return None
+    try:
+        response = SESSION.head(f"{state_url.rstrip('/')}/{rel_path.lstrip('/')}", timeout=12, allow_redirects=True)
+        if response.status_code == 200:
+            size = int(response.headers.get("Content-Length") or 0)
+            return size if size > 500 else None
+    except requests.RequestException:
+        pass
+    return None
+
+
 def pack_radar_layer(
     now: datetime,
     existing_layer: dict[str, Any] | None,
@@ -2129,14 +2157,17 @@ def pack_radar_layer(
                 frames_meta.append(existing_frames[ts])
                 continue
             dst = out_dir / rel_path
-            if dst.exists() and dst.stat().st_size > 500:
+            existing_bytes = dst.stat().st_size if dst.exists() else 0
+            if existing_bytes <= 500:
+                existing_bytes = remote_immutable_asset_bytes(rel_path) or 0
+            if existing_bytes > 500:
                 # Another region (e.g. Mediterranean sharing europe-west/east slots) already
-                # stitched this immutable timestamp in the same run.
+                # stitched this immutable timestamp, or a published R2 object survived a reset.
                 frames_meta.append({
                     "time": ts,
                     "validUtc": iso_utc(datetime.fromtimestamp(ts, tz=timezone.utc)),
                     "file": rel_path,
-                    "bytes": dst.stat().st_size,
+                    "bytes": existing_bytes,
                 })
                 continue
             png_bytes = stitch_rainviewer_frame(host, item["path"], slot)
@@ -2611,12 +2642,6 @@ def main() -> int:
         layers = region_manifest.setdefault("layers", {})
         region_changed = False
         changed_manifest_keys: set[str] = set()
-        # RainViewer is no longer a baseline feed layer; it is an optional client-side enhancement.
-        # Remove any previously published `radar` layer from shards on the next run.
-        if "radar" not in requested_layers and layers.pop("radar", None) is not None:
-            region_changed = True
-            any_changed = True
-            changed_manifest_keys.add("radar")
         for cli_name, manifest_key, fn in runners:
             if cli_name not in requested_layers:
                 continue
