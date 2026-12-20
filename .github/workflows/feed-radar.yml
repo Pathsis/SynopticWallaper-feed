@@ -6,7 +6,7 @@ on:
     inputs:
       layers:
         description: "Layers to check/pack (comma-separated)"
-        default: "radar,radarus,radareu,radarsg"
+        default: "radar,radarus,radareu"
         required: true
       regions:
         description: "Region shards to check/pack (comma-separated)"
@@ -74,7 +74,7 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
-          LAYERS="${{ inputs.layers || 'radar,radarus,radareu,radarsg' }}"
+          LAYERS="${{ inputs.layers || 'radar,radarus,radareu' }}"
           REGIONS="${{ inputs.regions || 'east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia' }}"
           for EXTRA in southeast-asia mediterranean central-asia; do
             case ",$REGIONS," in

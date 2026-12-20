@@ -1652,10 +1652,6 @@ def pack_hrrr_layer(
 
 DWD_RV_BASE = "https://opendata.dwd.de/weather/radar/composite/wn"
 DWD_BOUNDS = {"lonMin": 1.0, "lonMax": 19.5, "latMin": 45.5, "latMax": 56.0}
-NEA_RADAR_URL = "https://api-open.data.gov.sg/v2/real-time/api/weather-radar-images/480km"
-NEA_RADAR_SLOT_ID = "southeast-asia-sg"
-NEA_RADAR_SOURCE = "nea-singapore"
-NEA_RADAR_RANGE_KM = 480.0
 
 
 def dwd_list_recent_tars(limit: int = 4) -> list[tuple[int, str]]:
@@ -1800,221 +1796,6 @@ def pack_radar_dwd_layer(
         "source": "dwd-radolan-rv",
         "bounds": DWD_BOUNDS,
         "frames": [],
-        "regions": [region_obj],
-    }
-    return layer_obj, written_files, True
-
-
-# ---------------------------------------------------------------------------
-# Singapore NEA Weather Radar Images (data.gov.sg Open Data Licence, commercial OK)
-# ---------------------------------------------------------------------------
-
-def _nea_fetch_meta(date_param: str | None = None, timeout: int = 20) -> dict[str, Any] | None:
-    url = NEA_RADAR_URL if not date_param else f"{NEA_RADAR_URL}?date={date_param}"
-    root = json.loads(http_get_bytes(url, timeout=timeout).decode("utf-8"))
-    if root.get("code") not in (0, "0"):
-        raise RuntimeError(f"NEA radar API error: {root.get('errorMsg') or root.get('code')}")
-    data = root.get("data") or {}
-    records = data.get("records") or []
-    if not records:
-        return None
-    rec = records[0]
-    image = rec.get("image") or {}
-    if not image.get("url"):
-        return None
-    ts = datetime.fromisoformat(rec["timestamp"])
-    epoch = int(ts.timestamp())
-    return {
-        "epoch": epoch,
-        "timestamp": rec["timestamp"],
-        "image_url": image["url"],
-        "range": image.get("range") or image.get("label") or "480km",
-        "bbox": data.get("boundaryBox") or {},
-        "center": (data.get("projection") or {}).get("center") or {},
-    }
-
-
-def project_nea_radar_png(
-    raw_png: bytes,
-    bbox: dict[str, Any],
-    center: dict[str, Any],
-    range_km: float = NEA_RADAR_RANGE_KM,
-    out_size: int = 1024,
-) -> bytes:
-    """Projects NEA's Azimuthal Equidistant PNG into the north-first Web Mercator rectangle."""
-    src = Image.open(io.BytesIO(raw_png)).convert("RGBA")
-    src_arr = np.asarray(src)
-    sh, sw = src_arr.shape[:2]
-    ul = bbox.get("upperLeft") or {}
-    lr = bbox.get("lowerRight") or {}
-    lon_min = float(ul.get("longitude"))
-    lon_max = float(lr.get("longitude"))
-    lat_max = float(ul.get("latitude"))
-    lat_min = float(lr.get("latitude"))
-    center_lon = float(center.get("longitude") or 103.972583)
-    center_lat = float(center.get("latitude") or 1.34911)
-
-    # Output rows are uniform in Web Mercator y, matching the client renderer.
-    merc_top = math.asinh(math.tan(math.radians(lat_max)))
-    merc_bottom = math.asinh(math.tan(math.radians(lat_min)))
-    lons = np.linspace(lon_min, lon_max, out_size, endpoint=False) + (lon_max - lon_min) / (2 * out_size)
-    merc = merc_top + (np.arange(out_size) + 0.5) / out_size * (merc_bottom - merc_top)
-    lats = np.degrees(np.arctan(np.sinh(merc)))
-    lon_grid, lat_grid = np.meshgrid(lons, lats)
-
-    R = 6371.0088
-    lat1 = math.radians(center_lat)
-    lon1 = math.radians(center_lon)
-    lat2 = np.radians(lat_grid)
-    dlon = np.radians(lon_grid) - lon1
-    sin_lat1, cos_lat1 = math.sin(lat1), math.cos(lat1)
-    cos_c = sin_lat1 * np.sin(lat2) + cos_lat1 * np.cos(lat2) * np.cos(dlon)
-    c = np.arccos(np.clip(cos_c, -1.0, 1.0))
-    sin_c = np.sin(c)
-    k = np.where(np.abs(sin_c) > 1e-9, c / sin_c, 1.0)
-    east_km = R * k * np.cos(lat2) * np.sin(dlon)
-    north_km = R * k * (cos_lat1 * np.sin(lat2) - sin_lat1 * np.cos(lat2) * np.cos(dlon))
-
-    # The NEA image is a square covering +/- range_km around the radar centre.
-    sx = np.floor(sw * 0.5 + east_km * (sw / (2.0 * range_km))).astype(np.int32)
-    sy = np.floor(sh * 0.5 - north_km * (sh / (2.0 * range_km))).astype(np.int32)
-    valid = (sx >= 0) & (sx < sw) & (sy >= 0) & (sy < sh)
-    out = np.zeros((out_size, out_size, 4), dtype=np.uint8)
-    out[valid] = src_arr[sy[valid], sx[valid]]
-    img = Image.fromarray(out, mode="RGBA")
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
-    return buf.getvalue()
-
-
-def pack_radar_nea_layer(
-    now: datetime,
-    existing_layer: dict[str, Any] | None,
-    out_dir: Path,
-    force: bool,
-    region: str = DEFAULT_REGION,
-) -> tuple[dict[str, Any] | None, list[Path], bool]:
-    if region != "southeast-asia":
-        return existing_layer, [], False
-    latest = _nea_fetch_meta()
-    if not latest:
-        print("[radarSg] NEA radar metadata empty; keeping existing")
-        return existing_layer, [], False
-    latest_ts = int(latest["epoch"])
-    version = str(latest_ts)
-    existing_regions = (existing_layer or {}).get("regions") or []
-    existing_by_time = {
-        int(f["time"]): f
-        for f in (existing_regions[0].get("frames", []) if existing_regions else [])
-        if isinstance(f, dict) and "time" in f
-    }
-    if (
-        not force
-        and existing_layer
-        and existing_layer.get("version") == version
-        and len(existing_by_time) >= 4
-    ):
-        print(f"[radarSg] Already up to date at {version}; skipping")
-        return existing_layer, [], False
-
-    # Build up to four frames; reuse previously published frames and fill any missing history
-    # via NEA's date query (also repairs a partial/forced rebuild).
-    candidates: dict[int, dict[str, Any]] = {}
-    for ts, frame in existing_by_time.items():
-        if ts < latest_ts:
-            candidates[ts] = {"epoch": ts, "frame": frame}
-    candidates[latest_ts] = latest
-
-    earlier_existing = [t for t in existing_by_time if t < latest_ts]
-    if force or len(earlier_existing) < 3:
-        latest_dt = datetime.fromisoformat(latest["timestamp"])
-        for minutes in (30, 20, 10):
-            query_dt = (latest_dt - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S")
-            try:
-                past = _nea_fetch_meta(query_dt)
-            except Exception as exc:
-                print(f"[radarSg] History fetch failed for {query_dt}: {exc}")
-                continue
-            if not past:
-                continue
-            pts = int(past["epoch"])
-            if pts < latest_ts and pts not in candidates:
-                candidates[pts] = past
-
-    selected_times = sorted(candidates.keys())[-4:]
-    (out_dir / "radar" / NEA_RADAR_SLOT_ID).mkdir(parents=True, exist_ok=True)
-    written_files: list[Path] = []
-    frames_meta: list[dict[str, Any]] = []
-    bbox = latest.get("bbox") or {}
-    center = latest.get("center") or {}
-    sgt = timezone(timedelta(hours=8))
-    for ts in selected_times:
-        rel_path = f"radar/{NEA_RADAR_SLOT_ID}/{ts}.png"
-        existing_frame = existing_by_time.get(ts)
-        if existing_frame and existing_frame.get("file") and not force:
-            frames_meta.append(existing_frame)
-            continue
-        cand = candidates[ts]
-        if "image_url" not in cand:
-            # Forced rebuild: ask NEA for the frame at this timestamp.
-            query_dt = datetime.fromtimestamp(ts, tz=sgt).strftime("%Y-%m-%dT%H:%M:%S")
-            try:
-                past = _nea_fetch_meta(query_dt)
-            except Exception as exc:
-                print(f"[radarSg] Rebuild fetch failed for {ts}: {exc}")
-                past = None
-            if past and int(past["epoch"]) == ts:
-                cand = past
-        if "image_url" not in cand:
-            if existing_frame and existing_frame.get("file"):
-                frames_meta.append(existing_frame)
-            continue
-        try:
-            raw_png = http_get_bytes(cand["image_url"], timeout=30)
-            png_bytes = project_nea_radar_png(raw_png, cand.get("bbox") or bbox, cand.get("center") or center)
-        except Exception as exc:
-            print(f"[radarSg] Failed frame {ts}: {exc}")
-            if existing_frame and existing_frame.get("file"):
-                frames_meta.append(existing_frame)
-            continue
-        dst = out_dir / rel_path
-        dst.write_bytes(png_bytes)
-        written_files.append(dst)
-        frames_meta.append({
-            "time": ts,
-            "validUtc": iso_utc(datetime.fromtimestamp(ts, tz=timezone.utc)),
-            "file": rel_path,
-            "bytes": len(png_bytes),
-        })
-        print(f"[radarSg] Packed {rel_path} ({len(png_bytes) // 1024} KB)")
-
-    if not frames_meta:
-        return existing_layer, [], False
-
-    ul = bbox.get("upperLeft") or {}
-    lr = bbox.get("lowerRight") or {}
-    bounds = {
-        "lonMin": float(ul.get("longitude")),
-        "lonMax": float(lr.get("longitude")),
-        "latMin": float(lr.get("latitude")),
-        "latMax": float(ul.get("latitude")),
-    }
-    next_expected = datetime.fromtimestamp(frames_meta[-1]["time"], tz=timezone.utc) + timedelta(minutes=6)
-    region_obj = {
-        "id": NEA_RADAR_SLOT_ID,
-        "source": NEA_RADAR_SOURCE,
-        "bounds": bounds,
-        "nextExpectedAt": iso_utc(next_expected),
-        "frames": frames_meta,
-    }
-    layer_obj = {
-        "version": version,
-        "publishedAt": iso_utc(now),
-        "nextExpectedAt": iso_utc(next_expected),
-        "region": "southeast-asia",
-        "source": NEA_RADAR_SOURCE,
-        "bounds": bounds,
-        "frames": frames_meta,
         "regions": [region_obj],
     }
     return layer_obj, written_files, True
@@ -2474,7 +2255,7 @@ def _iter_manifest_frames(layer: dict[str, Any]):
 def _manifest_referenced_files(manifest: dict[str, Any]) -> set[str]:
     referenced: set[str] = set()
     layers = manifest.get("layers", {})
-    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "hrrr", "radar", "radarUs", "radarEu", "radarSg"):
+    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "hrrr", "radar", "radarUs", "radarEu"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in _iter_manifest_frames(layer):
@@ -2496,7 +2277,7 @@ def apply_asset_base(manifest: dict[str, Any], asset_base: str) -> dict[str, Any
 
     published = copy.deepcopy(manifest)
     layers = published.get("layers", {})
-    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "hrrr", "radar", "radarUs", "radarEu", "radarSg"):
+    for key in ("gfs", "ecmwfTemp", "ecmwfModel", "hrrr", "radar", "radarUs", "radarEu"):
         layer = layers.get(key)
         if isinstance(layer, dict):
             for frame in _iter_manifest_frames(layer):
@@ -2576,8 +2357,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="SynopticWeather unified feed packager")
     parser.add_argument(
         "--layers",
-        default="gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,radarsg,typhoons",
-        help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,radarsg,typhoons",
+        default="gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,typhoons",
+        help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,typhoons",
     )
     parser.add_argument(
         "--regions",
@@ -2605,6 +2386,8 @@ def main() -> int:
 
     loaded_root, root_existed = load_existing_manifest(out_dir, state_url)
     root_manifest = copy.deepcopy(loaded_root) if loaded_root is not None else {"schemaVersion": 1, "layers": {}}
+    if isinstance(root_manifest.get("layers"), dict):
+        root_manifest["layers"].pop("radarSg", None)
     previous_manifest = copy.deepcopy(root_manifest)
     root_regions = copy.deepcopy(root_manifest.get("regions")) if isinstance(root_manifest.get("regions"), dict) else {}
     changed_files: list[Path] = []
@@ -2623,7 +2406,6 @@ def main() -> int:
         ("radar", "radar", pack_radar_layer),
         ("radarus", "radarUs", pack_radar_mrms_layer),
         ("radareu", "radarEu", pack_radar_dwd_layer),
-        ("radarsg", "radarSg", pack_radar_nea_layer),
         ("typhoons", "typhoons", pack_typhoons_layer),
     ]
 
@@ -2642,6 +2424,11 @@ def main() -> int:
         layers = region_manifest.setdefault("layers", {})
         region_changed = False
         changed_manifest_keys: set[str] = set()
+        # Retired Singapore NEA radar layer: keep all V1/V2 manifests free of it.
+        if layers.pop("radarSg", None) is not None:
+            region_changed = True
+            any_changed = True
+            changed_manifest_keys.add("radarSg")
         for cli_name, manifest_key, fn in runners:
             if cli_name not in requested_layers:
                 continue

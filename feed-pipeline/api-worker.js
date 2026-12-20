@@ -2,8 +2,8 @@
 //
 // API versions:
 //   /v1/* -> legacy combined feed (includes RainViewer `radar`; current default when enhancement ON)
-//   /v2/* -> feed without RainViewer `radar` (used when enhancement OFF; keeps radarUs/radarEu/radarSg)
-// NEA Singapore `radarSg` is available in both versions. V1/V2 both proxy the public feed.
+//   /v2/* -> feed without RainViewer `radar` (used when enhancement OFF; keeps radarUs/radarEu)
+// Singapore NEA `radarSg` is retired and stripped/blocked in both versions. V1/V2 proxy the public feed.
 //
 // Current stage: unauthenticated, proxying the existing edge-cached public feed.
 // Later commercial stage: verify Play entitlement/device token here and read private R2.
@@ -37,8 +37,11 @@ async function sha1Hex(text) {
 function isRainViewerRadarKey(key) {
   return key.startsWith("radar/") &&
     !key.startsWith("radar/north-america-us/") &&
-    !key.startsWith("radar/europe-dwd/") &&
-    !key.startsWith("radar/southeast-asia-sg/");
+    !key.startsWith("radar/europe-dwd/");
+}
+
+function isRetiredNeaSgRadarKey(key) {
+  return key.startsWith("radar/southeast-asia-sg/");
 }
 
 function isRegionManifestKey(key) {
@@ -47,10 +50,12 @@ function isRegionManifestKey(key) {
 
 function filterManifestForVersion(manifest, version) {
   if (!manifest || typeof manifest !== "object") return manifest;
-  if (version !== "v2") return manifest;
   const copy = JSON.parse(JSON.stringify(manifest));
   if (copy.layers && typeof copy.layers === "object") {
-    delete copy.layers.radar;
+    delete copy.layers.radarSg;
+    if (version === "v2") {
+      delete copy.layers.radar;
+    }
   }
   return copy;
 }
@@ -105,11 +110,11 @@ export default {
       return jsonResponse({ error: "not_found" }, 404, version);
     }
 
-    // V2 excludes RainViewer radar assets; V1 stays the legacy feed. NEA radarSg works in both.
-    if (version === "v2" && isRainViewerRadarKey(key)) {
+    // Retired NEA Singapore radar is blocked in both versions; V2 also blocks RainViewer assets.
+    if (isRetiredNeaSgRadarKey(key) || (version === "v2" && isRainViewerRadarKey(key))) {
       return jsonResponse({ error: "not_found", key }, 404, version);
     }
-    const needsManifestFilter = isRegionManifestKey(key) && version === "v2";
+    const needsManifestFilter = isRegionManifestKey(key);
 
     const upstreamUrl = new URL(`/${key}`, "https://feed.pathos.page");
     const upstreamIfNoneMatch =
