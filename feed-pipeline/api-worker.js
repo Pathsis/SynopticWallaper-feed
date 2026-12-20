@@ -36,7 +36,8 @@ async function sha1Hex(text) {
 function isRainViewerRadarKey(key) {
   return key.startsWith("radar/") &&
     !key.startsWith("radar/north-america-us/") &&
-    !key.startsWith("radar/europe-dwd/");
+    !key.startsWith("radar/europe-dwd/") &&
+    !key.startsWith("radar/southeast-asia-sg/");
 }
 
 function isRegionManifestKey(key) {
