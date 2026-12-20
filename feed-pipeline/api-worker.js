@@ -108,10 +108,12 @@ export default {
     }
 
     const upstreamUrl = new URL(`/${key}`, "https://feed.pathos.page");
+    const upstreamIfNoneMatch =
+      version === "v2" && isRegionManifestKey(key) ? "" : (request.headers.get("If-None-Match") || "");
     const upstream = await fetch(upstreamUrl.toString(), {
       method: request.method,
       headers: {
-        "If-None-Match": request.headers.get("If-None-Match") || "",
+        "If-None-Match": upstreamIfNoneMatch,
         "Accept-Encoding": request.headers.get("Accept-Encoding") || "gzip",
       },
       cf: {
@@ -133,9 +135,6 @@ export default {
     headers.delete("cf-ray");
 
     if (version === "v2" && isRegionManifestKey(key)) {
-      if (upstream.status === 304) {
-        return new Response(null, { status: 304, headers });
-      }
       const upstreamText = await upstream.text();
       const cleaned = stripRainViewerFromManifest(JSON.parse(upstreamText));
       const bodyText = JSON.stringify(cleaned);
