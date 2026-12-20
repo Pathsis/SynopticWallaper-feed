@@ -23,6 +23,7 @@ import re
 import struct
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -2006,23 +2007,45 @@ def stitch_rainviewer_frame(host: str, frame_path: str, cfg: dict[str, Any]) -> 
     ys = range(cfg["yMin"], cfg["yMax"] + 1)
     zoom = cfg["zoom"]
     tiles_xy = [(col, row, tx, ty) for row, ty in enumerate(ys) for col, tx in enumerate(xs)]
+    thread_local = threading.local()
 
-    def fetch_tile(item: tuple[int, int, int, int]) -> tuple[int, int, bytes | None]:
+    def tile_session() -> requests.Session:
+        sess = getattr(thread_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update({"User-Agent": "SynopticWeatherFeedPacker/1.0"})
+            thread_local.session = sess
+        return sess
+
+    def fetch_tile(item: tuple[int, int, int, int]) -> tuple[int, int, str, bytes | None]:
         col, row, tx, ty = item
         url = f"{host}{frame_path}/512/{zoom}/{tx}/{ty}/2/0_0.png"
-        try:
-            return col, row, http_get_bytes(url, timeout=12)
-        except Exception:
-            return col, row, None
+        last_error = "unknown"
+        for attempt in range(4):
+            try:
+                response = tile_session().get(url, timeout=20)
+                if response.status_code == 200 and response.content:
+                    return col, row, "ok", response.content
+                last_error = f"HTTP {response.status_code}"
+                # RainViewer's public tile cache rate-limits bursts; back off and retry.
+                if response.status_code not in (429, 500, 502, 503, 504) and response.status_code != 404:
+                    break
+            except requests.RequestException as exc:
+                last_error = type(exc).__name__
+            if attempt < 3:
+                time.sleep(0.8 * (2 ** attempt) + 0.15 * (col + row + tx + ty) % 0.7)
+        return col, row, last_error, None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         results = list(pool.map(fetch_tile, tiles_xy))
 
-    if any(b is None for _, _, b in results):
+    failed = [(col, row, err) for col, row, err, b in results if b is None]
+    if failed:
+        print(f"[radar:stitch] {len(failed)}/{len(tiles_xy)} tile(s) failed for {frame_path}: {failed[:4]}")
         return None
 
     canvas = Image.new("RGBA", (len(xs) * 512, len(ys) * 512), (0, 0, 0, 0))
-    for col, row, raw in results:
+    for col, row, _status, raw in results:
         assert raw is not None
         tile = Image.open(io.BytesIO(raw)).convert("RGBA")
         canvas.paste(tile, (col * 512, row * 512))
