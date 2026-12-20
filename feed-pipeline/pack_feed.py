@@ -1902,26 +1902,31 @@ def pack_radar_nea_layer(
         return existing_layer, [], False
     latest_ts = int(latest["epoch"])
     version = str(latest_ts)
-    if not force and existing_layer and existing_layer.get("version") == version:
-        print(f"[radarSg] Already up to date at {version}; skipping")
-        return existing_layer, [], False
-
     existing_regions = (existing_layer or {}).get("regions") or []
     existing_by_time = {
         int(f["time"]): f
         for f in (existing_regions[0].get("frames", []) if existing_regions else [])
         if isinstance(f, dict) and "time" in f
     }
+    if (
+        not force
+        and existing_layer
+        and existing_layer.get("version") == version
+        and len(existing_by_time) >= 4
+    ):
+        print(f"[radarSg] Already up to date at {version}; skipping")
+        return existing_layer, [], False
 
-    # Build up to four 10-minute frames; reuse previously published frames and fill any
-    # missing history via NEA's date query on the first run.
+    # Build up to four frames; reuse previously published frames and fill any missing history
+    # via NEA's date query (also repairs a partial/forced rebuild).
     candidates: dict[int, dict[str, Any]] = {}
     for ts, frame in existing_by_time.items():
         if ts < latest_ts:
             candidates[ts] = {"epoch": ts, "frame": frame}
     candidates[latest_ts] = latest
 
-    if len([t for t in existing_by_time if t < latest_ts]) < 3:
+    earlier_existing = [t for t in existing_by_time if t < latest_ts]
+    if force or len(earlier_existing) < 3:
         latest_dt = datetime.fromisoformat(latest["timestamp"])
         for minutes in (30, 20, 10):
             query_dt = (latest_dt - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S")
@@ -1942,20 +1947,35 @@ def pack_radar_nea_layer(
     frames_meta: list[dict[str, Any]] = []
     bbox = latest.get("bbox") or {}
     center = latest.get("center") or {}
+    sgt = timezone(timedelta(hours=8))
     for ts in selected_times:
-        cand = candidates[ts]
         rel_path = f"radar/{NEA_RADAR_SLOT_ID}/{ts}.png"
         existing_frame = existing_by_time.get(ts)
         if existing_frame and existing_frame.get("file") and not force:
             frames_meta.append(existing_frame)
             continue
+        cand = candidates[ts]
         if "image_url" not in cand:
+            # Forced rebuild: ask NEA for the frame at this timestamp.
+            query_dt = datetime.fromtimestamp(ts, tz=sgt).strftime("%Y-%m-%dT%H:%M:%S")
+            try:
+                past = _nea_fetch_meta(query_dt)
+            except Exception as exc:
+                print(f"[radarSg] Rebuild fetch failed for {ts}: {exc}")
+                past = None
+            if past and int(past["epoch"]) == ts:
+                cand = past
+        if "image_url" not in cand:
+            if existing_frame and existing_frame.get("file"):
+                frames_meta.append(existing_frame)
             continue
         try:
             raw_png = http_get_bytes(cand["image_url"], timeout=30)
             png_bytes = project_nea_radar_png(raw_png, cand.get("bbox") or bbox, cand.get("center") or center)
         except Exception as exc:
             print(f"[radarSg] Failed frame {ts}: {exc}")
+            if existing_frame and existing_frame.get("file"):
+                frames_meta.append(existing_frame)
             continue
         dst = out_dir / rel_path
         dst.write_bytes(png_bytes)
@@ -1994,7 +2014,7 @@ def pack_radar_nea_layer(
         "region": "southeast-asia",
         "source": NEA_RADAR_SOURCE,
         "bounds": bounds,
-        "frames": [],
+        "frames": frames_meta,
         "regions": [region_obj],
     }
     return layer_obj, written_files, True
@@ -2132,6 +2152,15 @@ def pack_radar_layer(
                 "bytes": len(png_bytes),
             })
             print(f"[radar:{slot_id}] Stitched {rel_path} ({len(png_bytes) // 1024} KB)")
+        # Never shrink a slot when a forced rebuild or transient tile failure skipped a frame
+        # that was already published at the same timestamp.
+        have_times = {int(f["time"]) for f in frames_meta}
+        for item in recent:
+            ts = int(item["time"])
+            if ts not in have_times and ts in existing_frames and existing_frames[ts].get("file"):
+                frames_meta.append(existing_frames[ts])
+                have_times.add(ts)
+        frames_meta.sort(key=lambda f: int(f["time"]))
         if not frames_meta:
             # Keep the previously published slot rather than dropping it from the manifest.
             if slot_id in existing_regions:
