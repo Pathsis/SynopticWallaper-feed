@@ -1,6 +1,6 @@
-# SynopticWallaper Feed
+# SynopticWallpaper Feed
 
-Public pipeline repository for the **SynopticWeather / SynopticWallaper** Android live wallpaper.
+Public pipeline repository for the **SynopticWallpaper / SynopticWallpaper** Android live wallpaper.
 GitHub Actions pack upstream weather data into an app-ready CDN feed: a `manifest.json` plus
 immutable, versioned assets.
 
@@ -28,7 +28,7 @@ and jsDelivr `@feed-data` URLs are only kept as migration fallbacks.
 | Public cache policy | versioned assets `public, max-age=604800, immutable`; manifests `public, max-age=60` |
 
 R2 credentials are stored **only** as GitHub Actions repository secrets in
-`Pathsis/SynopticWallaper-feed` — never commit secret keys to this repo:
+`Pathsis/SynopticWallpaper-feed` — never commit secret keys to this repo:
 
 - `FEED_PUBLIC_BASE_URL` = `https://feed.pathos.page`
 - `R2_ENDPOINT` = `https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com`
@@ -54,7 +54,7 @@ Actions tab. Use `force=true` to repack even when the upstream version is unchan
 
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-  https://api.github.com/repos/Pathsis/SynopticWallaper-feed/actions/workflows/feed-models.yml/dispatches \
+  https://api.github.com/repos/Pathsis/SynopticWallpaper-feed/actions/workflows/feed-models.yml/dispatches \
   -d '{"ref":"main","inputs":{"layers":"gfs,ecmwf,ecmwfmodel,hrrr,typhoons","regions":"east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia","force":false}}'
 ```
 
@@ -139,7 +139,7 @@ The packer code lives in [`feed-pipeline/`](feed-pipeline/README.md).
   the single shared `synoptic-feed-publish` concurrency group. The models pack step has a 6-minute
   hard timeout; ECMWF probes are cached per process and retries bounded (max 2 attempts, 20 s
   timeout) so an upstream 503 storm cannot block radar for many minutes. The Worker secret binding
-  `GITHUB_TOKEN` should be a fine-grained token limited to `Pathsis/SynopticWallaper-feed` with
+  `GITHUB_TOKEN` should be a fine-grained token limited to `Pathsis/SynopticWallpaper-feed` with
   Actions read/write (never commit the value).
 - **R2 lifecycle rule:** `expire-feed-assets-3d` deletes all bucket objects older than **3 days**
   (and keeps `Default Multipart Abort Rule`). Current manifests/assets are refreshed much faster

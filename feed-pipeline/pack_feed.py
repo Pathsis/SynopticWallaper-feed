@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-SynopticWeather Unified Feed Packager (GitHub Actions + R2/S3/Static CDN Prototype)
+SynopticWallpaper Unified Feed Packager (GitHub Actions + R2/S3/Static CDN Prototype)
 
 Probes upstream weather sources (NOAA GFS 0.25° + GEFS PM2.5, ECMWF 0.1° 2m temp,
 RainViewer Doppler radar, CMA active typhoons), skips any layer whose upstream data
 has not changed since the last published manifest, and emits byte-compatible assets
-for the SynopticWallaper Android client alongside a unified `manifest.json`.
+for the SynopticWallpaper Android client alongside a unified `manifest.json`.
 """
 
 from __future__ import annotations
@@ -101,7 +101,7 @@ REGIONS: dict[str, dict[str, Any]] = {
 # Secrets are supplied only by GitHub Actions repository secrets; never put secret keys here.
 PRODUCTION_FEED_PUBLIC_URL = "https://feed.pathos.page"
 PRODUCTION_R2_BUCKET = "synopticwallaper-feed"
-# Required GitHub Actions secrets on Pathsis/SynopticWallaper-feed:
+# Required GitHub Actions secrets on Pathsis/SynopticWallpaper-feed:
 # FEED_PUBLIC_BASE_URL, R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
 
 DEFAULT_REGION = "east-asia"
@@ -244,7 +244,7 @@ ECM1_MAGIC = 0x45434D31  # "ECM1"
 ECM1_VERSION = 1
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "SynopticWeatherFeedPacker/1.0"})
+SESSION.headers.update({"User-Agent": "SynopticWallpaperFeedPacker/1.0"})
 
 
 def utc_now() -> datetime:
@@ -1812,7 +1812,7 @@ def stitch_rainviewer_frame(host: str, frame_path: str, cfg: dict[str, Any]) -> 
         sess = getattr(thread_local, "session", None)
         if sess is None:
             sess = requests.Session()
-            sess.headers.update({"User-Agent": "SynopticWeatherFeedPacker/1.0"})
+            sess.headers.update({"User-Agent": "SynopticWallpaperFeedPacker/1.0"})
             thread_local.session = sess
         return sess
 
@@ -2352,7 +2352,7 @@ def prune_unreferenced_files(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="SynopticWeather unified feed packager")
+    parser = argparse.ArgumentParser(description="SynopticWallpaper unified feed packager")
     parser.add_argument(
         "--layers",
         default="gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,typhoons",

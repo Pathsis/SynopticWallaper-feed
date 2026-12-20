@@ -1,4 +1,4 @@
-# SynopticWeather 统一气象数据打包管线
+# SynopticWallpaper 统一气象数据打包管线
 
 > **当前生产配置（必须保留，供后续维护者/AI 了解）**
 >
@@ -8,7 +8,7 @@
 > - R2 Bucket：`synopticwallaper-feed`（WNAM），自定义域 `feed.pathos.page`（zone `pathos.page`，CNAME `feed` 自动创建）
 > - R2 S3 Endpoint：`https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com`
 > - R2 API Token 名称：`synopticwallaper-feed-upload`（Account API Token，权限仅 `对象读和写` + 绑定该 bucket）
-> - 密钥只保存在 `Pathsis/SynopticWallaper-feed` 的 GitHub Actions Secrets：`FEED_PUBLIC_BASE_URL`、`R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`；**不要把密钥写进仓库**
+> - 密钥只保存在 `Pathsis/SynopticWallpaper-feed` 的 GitHub Actions Secrets：`FEED_PUBLIC_BASE_URL`、`R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`；**不要把密钥写进仓库**
 > - 当前生产模式：`R2_BUCKET` 存在 → 两个 workflow 不上传 `feed-data` 分支，直接上传 R2；manifest/资产用相对路径，客户端以 `https://feed.pathos.page` 为根解析
 > - 区域：`east-asia`、`north-america`、`europe`、`oceania`；图层：`gfs`、`ecmwfTemp`、`ecmwfModel`、`hrrr`、`radar`、`radarUs`、`radarEu`、`typhoons`
 > - 方向不变量：所有 3-panel 模型 PNG 与雷达 PNG 都是北在上（row 0 = 北）；HRRR/DWD 采样后需 `[::-1, :]` 翻转；大洋洲西槽位南界 `-55.776573`
@@ -70,7 +70,7 @@
   the single shared `synoptic-feed-publish` concurrency group. The models pack step has a 6-minute
   hard timeout; ECMWF probes are cached per process and retries bounded (max 2 attempts, 20 s
   timeout) so an upstream 503 storm cannot block radar for many minutes. The Worker secret binding
-  `GITHUB_TOKEN` should be a fine-grained token limited to `Pathsis/SynopticWallaper-feed` with
+  `GITHUB_TOKEN` should be a fine-grained token limited to `Pathsis/SynopticWallpaper-feed` with
   Actions read/write (never commit the value).
 - **R2 lifecycle rule:** `expire-feed-assets-3d` deletes all bucket objects older than **3 days**
   (and keeps `Default Multipart Abort Rule`). Current manifests/assets are refreshed much faster

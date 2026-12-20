@@ -1,4 +1,4 @@
-// Cloudflare Worker: versioned data-plane gateway for SynopticWeather.
+// Cloudflare Worker: versioned data-plane gateway for SynopticWallpaper.
 //
 // API versions:
 //   /v1/* -> legacy combined feed (includes RainViewer `radar`; current default when enhancement ON)

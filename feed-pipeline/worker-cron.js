@@ -1,8 +1,8 @@
-// Cloudflare Worker cron dispatcher for the SynopticWeather feed workflows.
+// Cloudflare Worker cron dispatcher for the SynopticWallpaper feed workflows.
 // Deployed as Worker `synoptic-feed-cron` (account <CLOUDFLARE_ACCOUNT_ID>).
 // Cron `*/5 * * * *`: dispatch radar every 5 min, models every 15 min (UTC minute % 15 == 0).
 // Secret binding required on the Worker: GITHUB_TOKEN (GitHub token with Actions write on the feed repo).
-const FEED_REPO = "Pathsis/SynopticWallaper-feed";
+const FEED_REPO = "Pathsis/SynopticWallpaper-feed";
 
 async function dispatchWorkflow(env, workflow, inputs) {
   if (!env.GITHUB_TOKEN) {
