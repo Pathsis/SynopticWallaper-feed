@@ -71,7 +71,7 @@ After a run, verify live output on `https://feed.pathos.page/manifest.json` and 
 | `hrrr` | NOAA HRRR 3 km CONUS surface field | hourly (`f000..f002`) | `hrrr/<run>/f{000..002}.png` (3-panel RGB PNG, north-first) |
 | `radar` (V1 only; stripped from V2) | RainViewer Doppler radar, regional slots (East Asia z4 4×3 = 2048×1536; Southeast Asia z5 4×4 (2048×2048) + z5 1×4 (512×2048) high-res slots; NA/Europe/Oceania z5) | ~10 min | `radar/<slot>/<unix-time>.png`; regional slots in `layers.radar.regions[]` |
 | `radarUs` | NOAA MRMS CONUS composite reflectivity | ~4–6 min | `radar/north-america-us/<unix-time>.png` (RGBA PNG, north-first) |
-| `radarSg` | Singapore NEA 480 km Weather Radar Images (data.gov.sg Open Data Licence, commercial allowed) | ~5 min | `radar/southeast-asia-sg/<unix-time>.png`; V2 only in manifests |
+| `radarSg` | Singapore NEA 480 km Weather Radar Images (data.gov.sg Open Data Licence, commercial allowed) | ~5 min | `radar/southeast-asia-sg/<unix-time>.png`; exposed in both V1 and V2 |
 | `radarEu` | DWD RADOLAN WN central-Europe composite | ~5 min | `radar/europe-dwd/<unix-time>.png` (RGBA PNG, north-first) |
 | `typhoons` | CMA typhoon service (`typhoon.nmc.cn`) | 30 min when active, 3 h otherwise | `typhoons/<hash>.json` |
 
