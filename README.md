@@ -6,6 +6,12 @@ immutable, versioned assets.
 
 ## Production deployment (Cloudflare R2 — active)
 
+The production feed is served from **`https://feed.pathos.page`**. The versioned API gateway
+is **`https://api.synoptic.pathos.page/v1`** (Worker `synoptic-api`; stage 1 is unauthenticated
+and proxies `/v1/<key>` to the existing public feed; R2 binding is reserved for the private
+authenticated stage).
+The Android app tries the versioned API first and temporarily falls back to the public feed.
+
 The production feed is served from **`https://feed.pathos.page`**. The Android app's built-in
 default feed URL is this address. The legacy `https://pathsis.github.io/SynopticWallaper-feed`
 and jsDelivr `@feed-data` URLs are only kept as migration fallbacks.
@@ -106,6 +112,7 @@ subregions: South Asia reuses the East Asia shard, while Southeast Asia has its 
 
 ## Android client consumption notes
 
+- Versioned API root: `https://api.synoptic.pathos.page/v1/` (`/health`, `/app/config`, `/manifest.json`, `/regions/...`, immutable asset paths)
 - Root manifest URL: `https://feed.pathos.page/manifest.json` (or `https://feed.pathos.page` as base).
 - Client sends `If-None-Match`; 304 means no layer work. Only changed versions/frames download.
 - `nextExpectedAt` hints drive cadence; stale radar (>45 min) falls back to direct RainViewer.

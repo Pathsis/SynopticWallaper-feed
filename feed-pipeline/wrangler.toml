@@ -1,0 +1,13 @@
+name = "synoptic-api"
+main = "api-worker.js"
+compatibility_date = "2026-12-20"
+account_id = "33c419b7cccaf4c20e6cbccdd5fa6314"
+workers_dev = true
+
+routes = [
+  { pattern = "api.synoptic.pathos.page", custom_domain = true }
+]
+
+[[r2_buckets]]
+binding = "FEED_BUCKET"
+bucket_name = "synopticwallaper-feed"
