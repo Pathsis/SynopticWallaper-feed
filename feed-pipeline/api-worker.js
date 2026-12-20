@@ -1,8 +1,9 @@
 // Cloudflare Worker: versioned data-plane gateway for SynopticWeather.
 //
 // API versions:
-//   /v1/* -> legacy combined feed (includes the RainViewer `radar` layer; current default)
-//   /v2/* -> feed without the RainViewer `radar` layer (open radarUs/radarEu only)
+//   /v1/* -> legacy combined feed (includes RainViewer `radar`; current default when enhancement ON)
+//   /v2/* -> feed without RainViewer `radar` (used when enhancement OFF; keeps radarUs/radarEu/radarSg)
+// NEA Singapore `radarSg` is available in both versions. V1/V2 both proxy the public feed.
 //
 // Current stage: unauthenticated, proxying the existing edge-cached public feed.
 // Later commercial stage: verify Play entitlement/device token here and read private R2.
@@ -44,19 +45,12 @@ function isRegionManifestKey(key) {
   return key === "manifest.json" || /^regions\/[^/]+\/manifest\.json$/.test(key);
 }
 
-function isNeaSgRadarKey(key) {
-  return key.startsWith("radar/southeast-asia-sg/");
-}
-
 function filterManifestForVersion(manifest, version) {
   if (!manifest || typeof manifest !== "object") return manifest;
+  if (version !== "v2") return manifest;
   const copy = JSON.parse(JSON.stringify(manifest));
   if (copy.layers && typeof copy.layers === "object") {
-    if (version === "v2") {
-      delete copy.layers.radar;
-    } else {
-      delete copy.layers.radarSg;
-    }
+    delete copy.layers.radar;
   }
   return copy;
 }
@@ -111,12 +105,11 @@ export default {
       return jsonResponse({ error: "not_found" }, 404, version);
     }
 
-    // V2 excludes RainViewer radar assets; V1 stays the legacy feed and excludes NEA radarSg.
-    if ((version === "v2" && isRainViewerRadarKey(key)) ||
-        (version === "v1" && isNeaSgRadarKey(key))) {
+    // V2 excludes RainViewer radar assets; V1 stays the legacy feed. NEA radarSg works in both.
+    if (version === "v2" && isRainViewerRadarKey(key)) {
       return jsonResponse({ error: "not_found", key }, 404, version);
     }
-    const needsManifestFilter = isRegionManifestKey(key) && (version === "v1" || version === "v2");
+    const needsManifestFilter = isRegionManifestKey(key) && version === "v2";
 
     const upstreamUrl = new URL(`/${key}`, "https://feed.pathos.page");
     const upstreamIfNoneMatch =
