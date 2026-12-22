@@ -133,7 +133,9 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
         },
         {
             # z=3, x=0..2, y=1..2: Alaska, northern Canada and Greenland at 1536x1024.
+            # assetVersion v2 busts the 7-day immutable CDN cache of the old y=0..1 empty frames.
             "id": "north-america-north",
+            "assetVersion": "v2",
             "bounds": {"lonMin": -180.0, "lonMax": -45.0, "latMin": 40.979898, "latMax": 79.171335},
             "zoom": 3, "xMin": 0, "xMax": 2, "yMin": 1, "yMax": 2,
         },
@@ -1903,7 +1905,10 @@ def pack_radar_layer(
     recent = past[-4:]
     latest_time = int(recent[-1]["time"])
     version = str(latest_time)
-    slot_ids = [slot["id"] for slot in slots]
+    slot_ids = [
+        f"{slot['id']}-{slot['assetVersion']}" if slot.get("assetVersion") else slot["id"]
+        for slot in slots
+    ]
     existing_regions = {
         r.get("id"): r for r in (existing_layer or {}).get("regions", []) if isinstance(r, dict) and r.get("id")
     }
@@ -1923,15 +1928,18 @@ def pack_radar_layer(
     region_objs: list[dict[str, Any]] = []
 
     for slot in slots:
-        slot_id = slot["id"]
+        base_slot_id = slot["id"]
+        asset_ver = str(slot.get("assetVersion") or "").strip()
+        slot_id = f"{base_slot_id}-{asset_ver}" if asset_ver else base_slot_id
+        rel_dir = f"radar/{base_slot_id}/{asset_ver}" if asset_ver else f"radar/{base_slot_id}"
         existing_frames = {
             int(f["time"]): f for f in (existing_regions.get(slot_id) or {}).get("frames", []) if "time" in f
         }
-        (out_dir / "radar" / slot_id).mkdir(parents=True, exist_ok=True)
+        (out_dir / rel_dir).mkdir(parents=True, exist_ok=True)
         frames_meta: list[dict[str, Any]] = []
         for item in recent:
             ts = int(item["time"])
-            rel_path = f"radar/{slot_id}/{ts}.png"
+            rel_path = f"{rel_dir}/{ts}.png"
             if not force and ts in existing_frames and existing_frames[ts].get("file"):
                 frames_meta.append(existing_frames[ts])
                 continue
