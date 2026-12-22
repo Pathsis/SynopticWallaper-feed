@@ -11,7 +11,7 @@
 > - R2 API Token 名称：`synopticwallaper-feed-upload`（Account API Token，权限仅 `对象读和写` + 绑定该 bucket）
 > - 密钥只保存在 `Pathsis/SynopticWallpaper-feed` 的 GitHub Actions Secrets：`FEED_PUBLIC_BASE_URL`、`R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`；**不要把密钥写进仓库**
 > - 当前生产模式：`R2_BUCKET` 存在 → 两个 workflow 不上传 `feed-data` 分支，直接上传 R2；manifest/资产用相对路径，客户端以 `https://feed.pathos.page` 为根解析
-> - 区域：`east-asia`、`north-america`、`europe`、`oceania`；图层：`gfs`、`ecmwfTemp`、`ecmwfModel`、`hrrr`、`radar`、`radarUs`、`radarEu`、`typhoons`
+> - 区域：`east-asia`、`north-america`、`europe`、`oceania`、`southeast-asia`、`mediterranean`、`central-asia`；图层：`gfs`、`ecmwfTemp`、`ecmwfModel`、`hrrr`、`radar`、`radarUs`、`radarEu`、`typhoons`
 > - 方向不变量：所有 3-panel 模型 PNG 与雷达 PNG 都是北在上（row 0 = 北）；HRRR/DWD 采样后需 `[::-1, :]` 翻转；大洋洲西槽位南界 `-55.776573`
 > - 2026-12-19 已实测：`https://feed.pathos.page/manifest.json` 和四区分片、HRRR、MRMS、DWD、RainViewer 资产均 200；App 默认 Feed URL 已切到该域名
 
@@ -46,7 +46,7 @@
 | `radarEu` | DWD RADOLAN WN 中欧雷达 | 约 5 分钟 | `radar/europe-dwd/<ts>.png`，北在上 RGBA PNG（`pack_dwd_rv_frame_png` 末尾翻转） |
 | `ecmwfModel` | ECMWF Open Data 0.1° 全要素（2t/msl/10u/10v/tprate） | 每日 4 次 | `ecmwf/<region>/<run>/step_XXX.field.png` 3-panel PNG |
 | `hrrr` | NOAA HRRR 3 km CONUS 全要素 | 每小时 | `hrrr/<run>/f{000..002}.png`，采样南→北后翻转输出北在上 |
-| `typhoons` | 中央气象台台风网 | 每 1–3 小时（有台风时 30 分钟） | 对比 JSON 内容哈希，无变化不上传 |
+| `typhoons` | 中央气象台台风网 | 每 1–3 小时（有台风时 30 分钟） | 对比 JSON 内容哈希；路径为 `typhoons/<YYYYMMDD>/<hash>.json`，同一天内容不变不上传，跨 UTC 日自动重传到新路径，避免被 R2 3 天生命周期删除 |
 
 ## 客户端如何配合（UnifiedFeedClient）
 
@@ -67,15 +67,18 @@
   - every 5 min: `feed-radar.yml`
   - every 15 min (`minute % 15 == 0`): `feed-models.yml`; at `:00` one combined run includes
     `gfs,ecmwf,ecmwfmodel,hrrr,typhoons`, at `:15/:30/:45` only fast `hrrr,typhoons`
-  Native GitHub `schedule` triggers were removed from both workflows to avoid racing the Worker in
-  the single shared `synoptic-feed-publish` concurrency group. The models pack step has a 6-minute
+  Native GitHub `schedule` triggers were removed from both workflows to avoid duplicate dispatches.
+  Each workflow uses its own concurrency group (`synoptic-feed-${{ github.workflow }}`); radar and
+  model runs can overlap and merge layer updates via R2 conditional `If-Match`, while repeat runs
+  of the same workflow serialize. The models pack step has a 6-minute
   hard timeout; ECMWF probes are cached per process and retries bounded (max 2 attempts, 20 s
   timeout) so an upstream 503 storm cannot block radar for many minutes. The Worker secret binding
   `GITHUB_TOKEN` should be a fine-grained token limited to `Pathsis/SynopticWallpaper-feed` with
   Actions read/write (never commit the value).
 - **R2 lifecycle rule:** `expire-feed-assets-3d` deletes all bucket objects older than **3 days**
   (and keeps `Default Multipart Abort Rule`). Current manifests/assets are refreshed much faster
-  than 3 days, so this bounds storage while preserving cached-manifest grace periods.
-- **ECMWF model output directory:** `pack_ecmwf_model_layer` creates `(out_dir / rel_dir)`; a
-  layer exception is recorded and `main()` exits non-zero after still uploading the layers that
-  succeeded, so failed runs turn red instead of silently green.
+  than 3 days, and the typhoon asset rotates to a new UTC-dated path daily, so this bounds storage
+  while preserving cached-manifest grace periods.
+- **Failure reporting:** `pack_feed.py` records layer exceptions; only when all attempted layers
+  fail does `main()` exit non-zero and turn the workflow red. Partial failures still upload the
+  successful layers, emit a GitHub `::warning` annotation and exit 0.

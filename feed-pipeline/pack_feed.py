@@ -2147,13 +2147,20 @@ def pack_typhoons_layer(
     payload = json.dumps(tracks, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()[:12]
 
-    if not force and existing_layer and existing_layer.get("version") == digest:
-        print(f"[typhoons] Unchanged (active={len(tracks)}, hash={digest}); skipping upload")
+    # The R2 lifecycle rule deletes every object older than 3 days. Content-addressed paths kept
+    # the same key for an unchanged (often empty) typhoon payload, so the packer skipped uploads
+    # until the object silently expired and manifests pointed at a 404. Put the UTC date in the
+    # path so unchanged data is still republished once per day at a fresh immutable URL, while
+    # repeated runs during the same day remain upload-free.
+    day = now.strftime("%Y%m%d")
+    rel_path = f"typhoons/{day}/{digest}.json"
+    existing_file = _relative_asset_path(str(existing_layer.get("file") or "")) if existing_layer else ""
+    if not force and existing_layer and existing_layer.get("version") == digest and existing_file == rel_path:
+        print(f"[typhoons] Unchanged (active={len(tracks)}, hash={digest}, day={day}); skipping upload")
         return existing_layer, [], False
 
-    (out_dir / "typhoons").mkdir(parents=True, exist_ok=True)
-    rel_path = f"typhoons/{digest}.json"
     dst = out_dir / rel_path
+    dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(payload)
     next_expected = now + timedelta(minutes=30 if tracks else 180)
     layer_obj = {

@@ -58,9 +58,11 @@ Manifests use relative asset paths, which clients resolve against the feed root.
 
 Workflows:
 
-- `.github/workflows/feed-models.yml` — `gfs,ecmwf,ecmwfmodel,hrrr,typhoons`; regions
-  `east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia`; cron `24,54 * * * *`.
-- `.github/workflows/feed-radar.yml` — `radar,radarus,radareu`; all five regions; cron `*/5 * * * *`.
+- `.github/workflows/feed-models.yml` — `gfs,ecmwf,ecmwfmodel,hrrr,typhoons` (full run at `:00`,
+  fast `hrrr,typhoons` at `:15/:30/:45`); all seven regions; dispatched by Worker
+  `synoptic-feed-cron` (no native GitHub schedule).
+- `.github/workflows/feed-radar.yml` — `radar,radarus,radareu`; all seven regions; dispatched every
+  5 min by Worker `synoptic-feed-cron` (no native GitHub schedule).
 
 Dispatch with the GitHub REST API (token available from `git credential fill`) or from the
 Actions tab. Use `force=true` to repack even when the upstream version is unchanged:
@@ -71,7 +73,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.githu
   -d '{"ref":"main","inputs":{"layers":"gfs,ecmwf,ecmwfmodel,hrrr,typhoons","regions":"east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia","force":false}}'
 ```
 
-Both workflows share the `synoptic-feed-publish` concurrency group, so manual runs serialize.
+Each workflow uses its own GitHub concurrency group (`synoptic-feed-${{ github.workflow }}`,
+`cancel-in-progress: false`), so runs of the same workflow serialize while radar and model runs may
+overlap; R2 manifest writes merge concurrent layer updates with conditional `If-Match` retries.
 After a run, verify live output on `https://feed.pathos.page/manifest.json` and the region shards.
 
 ## What is published
@@ -85,10 +89,12 @@ After a run, verify live output on `https://feed.pathos.page/manifest.json` and 
 | `radar` (V1 only; stripped from V2) | RainViewer Doppler radar, regional slots (East Asia z4 4×3 = 2048×1536; Southeast Asia z5 4×4 (2048×2048) + z5 1×4 (512×2048) high-res slots; NA/Europe/Oceania z5) | ~10 min | `radar/<slot>/<unix-time>.png`; regional slots in `layers.radar.regions[]` |
 | `radarUs` | NOAA MRMS CONUS composite reflectivity | ~4–6 min | `radar/north-america-us/<unix-time>.png` (RGBA PNG, north-first) |
 | `radarEu` | DWD RADOLAN WN central-Europe composite | ~5 min | `radar/europe-dwd/<unix-time>.png` (RGBA PNG, north-first) |
-| `typhoons` | CMA typhoon service (`typhoon.nmc.cn`) | 30 min when active, 3 h otherwise | `typhoons/<hash>.json` |
+| `typhoons` | CMA typhoon service (`typhoon.nmc.cn`) | 30 min when active, 3 h otherwise | `typhoons/<YYYYMMDD>/<hash>.json` (republished once per UTC day even when unchanged so the 3-day R2 lifecycle rule never expires the active manifest target) |
 
 Nothing is re-uploaded when the upstream cycle has not changed: each run compares with the
 existing manifest loaded from `FEED_PUBLIC_BASE_URL` and skips layers whose version is unchanged.
+The typhoon layer also includes the UTC date in its asset path, so an unchanged payload is
+re-uploaded once per day at a fresh immutable URL instead of aging out of R2.
 
 ### Image orientation / geometry invariants
 
@@ -148,18 +154,21 @@ The packer code lives in [`feed-pipeline/`](feed-pipeline/README.md).
   - every 5 min: `feed-radar.yml`
   - every 15 min (`minute % 15 == 0`): `feed-models.yml`; at `:00` one combined run includes
     `gfs,ecmwf,ecmwfmodel,hrrr,typhoons`, at `:15/:30/:45` only fast `hrrr,typhoons`
-  Native GitHub `schedule` triggers were removed from both workflows to avoid racing the Worker in
-  the single shared `synoptic-feed-publish` concurrency group. The models pack step has a 6-minute
+  Native GitHub `schedule` triggers were removed from both workflows to avoid duplicate dispatches.
+  Each workflow has its own concurrency group (`synoptic-feed-${{ github.workflow }}`), so radar and
+  model runs can overlap safely via R2 conditional manifest merges while repeat runs of the same
+  workflow serialize. The models pack step has a 6-minute
   hard timeout; ECMWF probes are cached per process and retries bounded (max 2 attempts, 20 s
   timeout) so an upstream 503 storm cannot block radar for many minutes. The Worker secret binding
   `GITHUB_TOKEN` should be a fine-grained token limited to `Pathsis/SynopticWallpaper-feed` with
   Actions read/write (never commit the value).
 - **R2 lifecycle rule:** `expire-feed-assets-3d` deletes all bucket objects older than **3 days**
   (and keeps `Default Multipart Abort Rule`). Current manifests/assets are refreshed much faster
-  than 3 days, so this bounds storage while preserving cached-manifest grace periods.
-- **ECMWF model output directory:** `pack_ecmwf_model_layer` creates `(out_dir / rel_dir)`; a
-  layer exception is recorded and `main()` exits non-zero after still uploading the layers that
-  succeeded, so failed runs turn red instead of silently green.
+  than 3 days, and the typhoon asset gets a new UTC-dated path every day, so this bounds storage
+  without letting an unchanged manifest target expire.
+- **Failure reporting:** `pack_feed.py` records layer exceptions; if all attempted layers fail the
+  process exits non-zero and the workflow turns red, while partial failures still upload the
+  successful layers, emit a GitHub `::warning` annotation and exit 0.
 
 ### MRMS frame window
 

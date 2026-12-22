@@ -1,4 +1,7 @@
+import hashlib
+import json
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -126,6 +129,89 @@ class RadarSlotGeometryTest(unittest.TestCase):
                 self.assertAlmostEqual(tile_lon(z, slot["xMax"] + 1), b["lonMax"], places=4, msg=f"{region}/{slot['id']} lonMax")
                 self.assertAlmostEqual(tile_lat(z, slot["yMax"] + 1), b["latMin"], places=4, msg=f"{region}/{slot['id']} latMin")
                 self.assertAlmostEqual(tile_lat(z, slot["yMin"]), b["latMax"], places=4, msg=f"{region}/{slot['id']} latMax")
+
+
+class TyphoonLayerRetentionTest(unittest.TestCase):
+    def _list_payload(self):
+        return json.dumps({"typhoonList": []}).encode("utf-8")
+
+    def _digest(self):
+        return hashlib.sha256(json.dumps([], separators=(",", ":")).encode()).hexdigest()[:12]
+
+    def test_same_day_unchanged_payload_skips_upload(self):
+        now = datetime(2026, 12, 22, 16, 32, tzinfo=timezone.utc)
+        digest = self._digest()
+        existing = {
+            "version": digest,
+            "activeCount": 0,
+            "publishedAt": "2026-12-22T00:00:00Z",
+            "nextExpectedAt": "2026-12-22T03:00:00Z",
+            "file": f"typhoons/20261222/{digest}.json",
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            pf, "http_get_bytes", return_value=self._list_payload()
+        ):
+            layer, files, changed = pf.pack_typhoons_layer(now, existing, Path(tmp), False)
+        self.assertFalse(changed)
+        self.assertEqual([], files)
+        self.assertEqual(existing, layer)
+
+    def test_next_utc_day_republishes_new_dated_path(self):
+        digest = self._digest()
+        existing = {
+            "version": digest,
+            "activeCount": 0,
+            "publishedAt": "2026-12-22T16:32:00Z",
+            "nextExpectedAt": "2026-12-22T19:32:00Z",
+            "file": f"typhoons/20261222/{digest}.json",
+        }
+        now = datetime(2026, 12, 23, 0, 5, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            pf, "http_get_bytes", return_value=self._list_payload()
+        ):
+            layer, files, changed = pf.pack_typhoons_layer(now, existing, Path(tmp), False)
+            self.assertTrue(changed)
+            self.assertEqual(1, len(files))
+            self.assertEqual(f"typhoons/20261223/{digest}.json", layer["file"])
+            self.assertEqual(digest, layer["version"])
+            self.assertTrue(files[0].is_file())
+            self.assertEqual(b"[]", files[0].read_bytes())
+
+    def test_legacy_undated_path_is_migrated_immediately(self):
+        digest = self._digest()
+        existing = {
+            "version": digest,
+            "activeCount": 0,
+            "publishedAt": "2026-12-19T16:32:00Z",
+            "nextExpectedAt": "2026-12-19T19:32:00Z",
+            "file": f"typhoons/{digest}.json",
+        }
+        now = datetime(2026, 12, 22, 16, 40, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            pf, "http_get_bytes", return_value=self._list_payload()
+        ):
+            layer, files, changed = pf.pack_typhoons_layer(now, existing, Path(tmp), False)
+        self.assertTrue(changed)
+        self.assertEqual(1, len(files))
+        self.assertEqual(f"typhoons/20261222/{digest}.json", layer["file"])
+
+    def test_prefixed_cdn_url_is_recognized_as_same_day_path(self):
+        now = datetime(2026, 12, 22, 16, 32, tzinfo=timezone.utc)
+        digest = self._digest()
+        existing = {
+            "version": digest,
+            "activeCount": 0,
+            "publishedAt": "2026-12-22T00:00:00Z",
+            "nextExpectedAt": "2026-12-22T03:00:00Z",
+            "file": f"https://cdn.example.test/feed/typhoons/20261222/{digest}.json",
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            pf, "http_get_bytes", return_value=self._list_payload()
+        ):
+            layer, files, changed = pf.pack_typhoons_layer(now, existing, Path(tmp), False)
+        self.assertFalse(changed)
+        self.assertEqual([], files)
+        self.assertEqual(existing, layer)
 
 
 class MrmsMidnightTest(unittest.TestCase):

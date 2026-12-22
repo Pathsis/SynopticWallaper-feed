@@ -2,7 +2,7 @@ name: Pack Weather Models (GFS + ECMWF + Typhoons)
 
 on:
   # Production scheduling is handled by Cloudflare Worker `synoptic-feed-cron`.
-  # No native schedule here: it would race the Worker dispatches in the shared concurrency group.
+  # No native schedule here: it would duplicate Worker dispatches.
   workflow_dispatch:
     inputs:
       layers:
