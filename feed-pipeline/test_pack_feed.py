@@ -103,12 +103,29 @@ class GfsCacheTest(unittest.TestCase):
 class RadarSlotGeometryTest(unittest.TestCase):
     def test_north_america_north_slot_matches_alaska_canada_bounds(self):
         slot = next(s for s in pf.RADAR_REGIONS["north-america"] if s["id"] == "north-america-north")
-        self.assertEqual((3, 0, 2, 0, 1), (slot["zoom"], slot["xMin"], slot["xMax"], slot["yMin"], slot["yMax"]))
-        # z=3, x=0..2, y=0..1 spans 40.98-85.05N and 180-45W.
+        self.assertEqual((3, 0, 2, 1, 2), (slot["zoom"], slot["xMin"], slot["xMax"], slot["yMin"], slot["yMax"]))
+        # z=3, x=0..2, y=1..2 spans 40.98-79.17N and 180-45W.
         self.assertAlmostEqual(40.979898, slot["bounds"]["latMin"], places=5)
-        self.assertAlmostEqual(85.051129, slot["bounds"]["latMax"], places=5)
+        self.assertAlmostEqual(79.171335, slot["bounds"]["latMax"], places=5)
         self.assertAlmostEqual(-180.0, slot["bounds"]["lonMin"], places=5)
         self.assertAlmostEqual(-45.0, slot["bounds"]["lonMax"], places=5)
+
+    def test_every_radar_slot_bounds_match_mercator_tiles(self):
+        import math
+        def tile_lat(z, y):
+            n = 2 ** z
+            return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / n))))
+        def tile_lon(z, x):
+            return x / (2 ** z) * 360.0 - 180.0
+
+        for region, slots in pf.RADAR_REGIONS.items():
+            for slot in slots:
+                z = slot["zoom"]
+                b = slot["bounds"]
+                self.assertAlmostEqual(tile_lon(z, slot["xMin"]), b["lonMin"], places=4, msg=f"{region}/{slot['id']} lonMin")
+                self.assertAlmostEqual(tile_lon(z, slot["xMax"] + 1), b["lonMax"], places=4, msg=f"{region}/{slot['id']} lonMax")
+                self.assertAlmostEqual(tile_lat(z, slot["yMax"] + 1), b["latMin"], places=4, msg=f"{region}/{slot['id']} latMin")
+                self.assertAlmostEqual(tile_lat(z, slot["yMin"]), b["latMax"], places=4, msg=f"{region}/{slot['id']} latMax")
 
 
 class MrmsMidnightTest(unittest.TestCase):

@@ -134,8 +134,8 @@ RADAR_REGIONS: dict[str, list[dict[str, Any]]] = {
         {
             # z=3, x=0..2, y=1..2: Alaska, northern Canada and Greenland at 1536x1024.
             "id": "north-america-north",
-            "bounds": {"lonMin": -180.0, "lonMax": -45.0, "latMin": 40.979898, "latMax": 85.051129},
-            "zoom": 3, "xMin": 0, "xMax": 2, "yMin": 0, "yMax": 1,
+            "bounds": {"lonMin": -180.0, "lonMax": -45.0, "latMin": 40.979898, "latMax": 79.171335},
+            "zoom": 3, "xMin": 0, "xMax": 2, "yMin": 1, "yMax": 2,
         },
     ],
     "europe": [
@@ -1936,19 +1936,20 @@ def pack_radar_layer(
                 frames_meta.append(existing_frames[ts])
                 continue
             dst = out_dir / rel_path
-            existing_bytes = dst.stat().st_size if dst.exists() else 0
-            if existing_bytes <= 500:
-                existing_bytes = remote_immutable_asset_bytes(rel_path) or 0
-            if existing_bytes > 500:
-                # Another region (e.g. Mediterranean sharing europe-west/east slots) already
-                # stitched this immutable timestamp, or a published R2 object survived a reset.
-                frames_meta.append({
-                    "time": ts,
-                    "validUtc": iso_utc(datetime.fromtimestamp(ts, tz=timezone.utc)),
-                    "file": rel_path,
-                    "bytes": existing_bytes,
-                })
-                continue
+            if not force:
+                existing_bytes = dst.stat().st_size if dst.exists() else 0
+                if existing_bytes <= 500:
+                    existing_bytes = remote_immutable_asset_bytes(rel_path) or 0
+                if existing_bytes > 500:
+                    # Another region (e.g. Mediterranean sharing europe-west/east slots) already
+                    # stitched this immutable timestamp, or a published R2 object survived a reset.
+                    frames_meta.append({
+                        "time": ts,
+                        "validUtc": iso_utc(datetime.fromtimestamp(ts, tz=timezone.utc)),
+                        "file": rel_path,
+                        "bytes": existing_bytes,
+                    })
+                    continue
             png_bytes = stitch_rainviewer_frame(host, item["path"], slot)
             if png_bytes is None:
                 print(f"[radar:{slot_id}] Incomplete tile batch for {ts}; skipping frame")
