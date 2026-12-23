@@ -2,18 +2,18 @@
 
 > **当前生产配置（必须保留，供后续维护者/AI 了解）**
 >
-> - 版本化 API 网关：`https://api.synoptic.pathos.page/v1`（旧版完整 feed，包含 RainViewer `radar` 层，增强开启时客户端使用）与 `/v2`（从 manifest 去掉 RainViewer、屏蔽其雷达资产，增强关闭时客户端使用）；Worker `synoptic-api` 第一阶段无鉴权代理现有公开 feed，后续切换私有 R2 + 鉴权；部署见 `feed-pipeline/wrangler.toml`
+> - 版本化 API 网关：`https://api.synoptic.pathos.page/v1`（旧版完整 feed，包含 RainViewer `radar` 层，增强开启时客户端使用）与 `/v2`（从 manifest 去掉 RainViewer、屏蔽其雷达资产，增强关闭时客户端使用）；Worker `synoptic-api` 通过 `FEED_BUCKET` 读取私有 R2，所有 feed 路由要求 `Authorization: Bearer <FEED_API_TOKEN>`（仅 `health`/`app/config` 公开）；Worker secret `FEED_API_TOKEN` 与应用 `local.properties` `feed.apiToken` 对应；部署见 `feed-pipeline/wrangler.toml`
 > - 公开法律页面：`https://synoptic.pathos.page/privacy`、`https://synoptic.pathos.page/terms`（Cloudflare Worker `synoptic-legal`，源码 `legal-worker.js`，配置 `wrangler.legal.toml`，自定义域 `synoptic.pathos.page`；部署：`wrangler deploy -c wrangler.legal.toml`）
-> - 生产 Feed 根地址：`https://feed.pathos.page`
+> - 生产 Feed API 根地址：`https://api.synoptic.pathos.page`（`/v1`、`/v2`）；`feed.pathos.page` 公共 R2 域名已关闭，不再作为客户端回退
 > - Cloudflare Account ID：`<CLOUDFLARE_ACCOUNT_ID>`
-> - R2 Bucket：`synopticwallaper-feed`（WNAM），自定义域 `feed.pathos.page`（zone `pathos.page`，CNAME `feed` 自动创建）
+> - R2 Bucket：`synopticwallaper-feed`（WNAM，私有；自定义域 `feed.pathos.page` 已移除，仅 Worker `FEED_BUCKET` 绑定访问）
 > - R2 S3 Endpoint：`https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com`
 > - R2 API Token 名称：`synopticwallaper-feed-upload`（Account API Token，权限仅 `对象读和写` + 绑定该 bucket）
 > - 密钥只保存在 `Pathsis/SynopticWallpaper-feed` 的 GitHub Actions Secrets：`FEED_PUBLIC_BASE_URL`、`R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`；**不要把密钥写进仓库**
-> - 当前生产模式：`R2_BUCKET` 存在 → 两个 workflow 不上传 `feed-data` 分支，直接上传 R2；manifest/资产用相对路径，客户端以 `https://feed.pathos.page` 为根解析
+> - 当前生产模式：`R2_BUCKET` 存在 → 两个 workflow 不上传 `feed-data` 分支，直接上传 R2；manifest/资产用相对路径，客户端以 `https://api.synoptic.pathos.page/v1` 或 `/v2` 为根解析；`FeedConfig` 已去掉公共回退
 > - 区域：`east-asia`、`north-america`、`europe`、`oceania`、`southeast-asia`、`mediterranean`、`central-asia`；图层：`gfs`、`ecmwfTemp`、`ecmwfModel`、`hrrr`、`radar`、`radarUs`、`radarEu`、`typhoons`
 > - 方向不变量：所有 3-panel 模型 PNG 与雷达 PNG 都是北在上（row 0 = 北）；HRRR/DWD 采样后需 `[::-1, :]` 翻转；大洋洲西槽位南界 `-55.776573`
-> - 2026-12-19 已实测：`https://feed.pathos.page/manifest.json` 和四区分片、HRRR、MRMS、DWD、RainViewer 资产均 200；App 默认 Feed URL 已切到该域名
+> - 2026-12-24 已实测：未带 token 请求 API 返回 401；带 token 的 `/v1`、`/v2` manifest 与资产返回 200（V2 屏蔽 RainViewer 雷达）；App 1.12.109+ 仅走 API 网关
 
 
 

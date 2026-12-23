@@ -34,3 +34,6 @@ jobs:
 
       - name: Run offline feed unit tests
         run: python -m unittest discover -s feed-pipeline -p "test_*.py" -v
+
+      - name: Run API Worker unit tests
+        run: node --test feed-pipeline/test_api_worker.mjs

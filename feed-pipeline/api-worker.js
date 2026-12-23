@@ -1,37 +1,74 @@
-// Cloudflare Worker: versioned data-plane gateway for SynopticWallpaper.
+// Cloudflare Worker: authenticated, versioned data-plane gateway for SynopticWallpaper.
 //
 // API versions:
-//   /v1/* -> legacy combined feed (includes RainViewer `radar`; current default when enhancement ON)
+//   /v1/* -> legacy combined feed (includes RainViewer `radar`; used when enhancement ON)
 //   /v2/* -> feed without RainViewer `radar` (used when enhancement OFF; keeps radarUs/radarEu)
-// Singapore NEA `radarSg` is retired and stripped/blocked in both versions. V1/V2 proxy the public feed.
+// Singapore NEA `radarSg` is retired and stripped/blocked in both versions.
 //
-// Current stage: unauthenticated, proxying the existing edge-cached public feed.
-// Later commercial stage: verify Play entitlement/device token here and read private R2.
+// The Worker reads the private R2 bucket through the `FEED_BUCKET` binding. Every feed request
+// requires the shared testing token in `FEED_API_TOKEN` (Authorization: Bearer <token> or
+// X-API-Key: <token>). /health and /app/config stay public so clients can probe availability and
+// discover that auth is required. Replace this shared token with Play entitlement device tokens
+// when billing ships.
+//
+// Deploy (from feed-pipeline/):
+//   wrangler deploy -c wrangler.toml
+//   wrangler secret put FEED_API_TOKEN -c wrangler.toml
 
 const API_VERSIONS = new Set(["v1", "v2"]);
 
-function jsonResponse(body, status = 200, version = "v1") {
+function jsonResponse(body, status = 200, version = "v1", extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       "X-API-Version": version,
+      ...extraHeaders,
     },
   });
 }
 
 function etagMatches(ifNoneMatch, etagValue) {
   if (!ifNoneMatch || !etagValue) return false;
-  const raw = ifNoneMatch.trim().replace(/^W\//, "").replace(/^"|"$/g, "");
+  if (ifNoneMatch.trim() === "*") return true;
+  const raw = ifNoneMatch.split(",").map((part) => part.trim().replace(/^W\//, "").replace(/^"|"$/g, ""));
   const current = String(etagValue).replace(/^"|"$/g, "");
-  return raw === current || ifNoneMatch.trim() === "*";
+  return raw.includes(current);
 }
 
 async function sha1Hex(text) {
   const bytes = new TextEncoder().encode(text);
   const digest = await crypto.subtle.digest("SHA-1", bytes);
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function constantTimeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const left = new TextEncoder().encode(a);
+  const right = new TextEncoder().encode(b);
+  let diff = left.length ^ right.length;
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i++) {
+    diff |= (left[i] || 0) ^ (right[i] || 0);
+  }
+  return diff === 0;
+}
+
+function requestToken(request) {
+  const authorization = (request.headers.get("Authorization") || "").trim();
+  if (/^Bearer\s+/i.test(authorization)) {
+    return authorization.replace(/^Bearer\s+/i, "").trim();
+  }
+  return (request.headers.get("X-API-Key") || "").trim();
+}
+
+function isAuthorized(request, env) {
+  const expected = String(env.FEED_API_TOKEN || "").trim();
+  if (!expected) return false;
+  const supplied = requestToken(request);
+  if (!supplied) return false;
+  return constantTimeEqual(supplied, expected);
 }
 
 function isRainViewerRadarKey(key) {
@@ -60,6 +97,32 @@ function filterManifestForVersion(manifest, version) {
   return copy;
 }
 
+function contentTypeForKey(key, metadata) {
+  if (metadata && metadata.contentType) return metadata.contentType;
+  if (key.endsWith(".json")) return "application/json; charset=utf-8";
+  if (key.endsWith(".png")) return "image/png";
+  if (key.endsWith(".gz")) return "application/gzip";
+  return "application/octet-stream";
+}
+
+function cacheControlForKey(key, metadata) {
+  if (metadata && metadata.cacheControl) return metadata.cacheControl;
+  return key.endsWith(".json") ? "public, max-age=60" : "public, max-age=604800, immutable";
+}
+
+function baseObjectHeaders(obj, key, request, version) {
+  const metadata = obj.httpMetadata || {};
+  const headers = new Headers();
+  headers.set("Content-Type", contentTypeForKey(key, metadata));
+  headers.set("Cache-Control", cacheControlForKey(key, metadata));
+  headers.set("X-API-Version", version);
+  if (obj.httpEtag) headers.set("ETag", obj.httpEtag);
+  if (metadata.contentDisposition) headers.set("Content-Disposition", metadata.contentDisposition);
+  if (metadata.contentLanguage) headers.set("Content-Language", metadata.contentLanguage);
+  headers.set("X-Content-Type-Options", "nosniff");
+  return headers;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -80,7 +143,7 @@ export default {
 
     if (path === `/${version}/health` || path === `/${version}/health/`) {
       return jsonResponse(
-        { ok: true, apiVersion: version, time: new Date().toISOString() },
+        { ok: true, apiVersion: version, authRequired: true, time: new Date().toISOString() },
         200,
         version
       );
@@ -91,12 +154,24 @@ export default {
         {
           apiVersion: version,
           minSupportedVersionCode: 0,
-          authRequired: false,
+          authRequired: true,
           maintenance: false,
           message: "",
         },
         200,
         version
+      );
+    }
+
+    if (!String(env.FEED_API_TOKEN || "").trim()) {
+      return jsonResponse({ error: "auth_not_configured" }, 503, version);
+    }
+    if (!isAuthorized(request, env)) {
+      return jsonResponse(
+        { error: "unauthorized" },
+        401,
+        version,
+        { "WWW-Authenticate": 'Bearer realm="synoptic-feed"' }
       );
     }
 
@@ -106,7 +181,7 @@ export default {
     } catch {
       return jsonResponse({ error: "bad_path" }, 400, version);
     }
-    if (!key || key.includes("..") || key.startsWith("/")) {
+    if (!key || key.includes("..") || key.startsWith("/") || key.includes("\\")) {
       return jsonResponse({ error: "not_found" }, 404, version);
     }
 
@@ -114,56 +189,37 @@ export default {
     if (isRetiredNeaSgRadarKey(key) || (version === "v2" && isRainViewerRadarKey(key))) {
       return jsonResponse({ error: "not_found", key }, 404, version);
     }
-    const needsManifestFilter = isRegionManifestKey(key);
 
-    const upstreamUrl = new URL(`/${key}`, "https://feed.pathos.page");
-    const upstreamIfNoneMatch =
-      needsManifestFilter ? "" : (request.headers.get("If-None-Match") || "");
-    let upstream;
+    const bucket = env.FEED_BUCKET;
+    if (!bucket) {
+      return jsonResponse({ error: "storage_not_configured" }, 503, version);
+    }
+
+    let obj;
     try {
-      upstream = await fetch(upstreamUrl.toString(), {
-        method: request.method,
-        headers: {
-          "If-None-Match": upstreamIfNoneMatch,
-          "Accept-Encoding": request.headers.get("Accept-Encoding") || "gzip",
-        },
-        cf: {
-          cacheEverything: true,
-          cacheTtl: key.endsWith("manifest.json") ? 60 : 604800,
-        },
-      });
+      obj = await bucket.get(key);
     } catch {
-      return jsonResponse({ error: "upstream_unavailable", key }, 502, version);
+      return jsonResponse({ error: "storage_unavailable", key }, 502, version);
     }
-    if (!upstream.ok && upstream.status !== 304) {
-      return jsonResponse(
-        { error: "not_found", key },
-        upstream.status === 404 ? 404 : 502,
-        version
-      );
+    if (!obj) {
+      return jsonResponse({ error: "not_found", key }, 404, version);
     }
 
-    const headers = new Headers(upstream.headers);
-    headers.set("X-API-Version", version);
-    headers.delete("set-cookie");
-    headers.delete("cf-ray");
-
-    if (needsManifestFilter) {
-      const upstreamText = await upstream.text();
-      let parsedUpstream;
+    if (isRegionManifestKey(key)) {
+      let parsed;
       try {
-        parsedUpstream = JSON.parse(upstreamText);
+        parsed = JSON.parse(await obj.text());
       } catch {
-        return jsonResponse({ error: "upstream_invalid_manifest", key }, 502, version);
+        return jsonResponse({ error: "invalid_manifest", key }, 502, version);
       }
-      const cleaned = filterManifestForVersion(parsedUpstream, version);
+      const cleaned = filterManifestForVersion(parsed, version);
       const bodyText = JSON.stringify(cleaned);
       const etag = `"${await sha1Hex(bodyText)}"`;
-      headers.set("ETag", etag);
+      const headers = baseObjectHeaders(obj, key, request, version);
       headers.set("Content-Type", "application/json; charset=utf-8");
       headers.set("Cache-Control", "public, max-age=60");
+      headers.set("ETag", etag);
       headers.delete("Content-Length");
-      headers.delete("Content-Encoding");
       if (etagMatches(request.headers.get("If-None-Match"), etag)) {
         return new Response(null, { status: 304, headers });
       }
@@ -174,9 +230,14 @@ export default {
       return new Response(bodyText, { status: 200, headers });
     }
 
-    return new Response(request.method === "HEAD" ? null : upstream.body, {
-      status: upstream.status,
-      headers,
-    });
+    const headers = baseObjectHeaders(obj, key, request, version);
+    if (etagMatches(request.headers.get("If-None-Match"), obj.httpEtag)) {
+      return new Response(null, { status: 304, headers });
+    }
+    if (request.method === "HEAD") {
+      headers.set("Content-Length", String(obj.size));
+      return new Response(null, { status: 200, headers });
+    }
+    return new Response(obj.body, { status: 200, headers });
   },
 };

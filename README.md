@@ -17,33 +17,42 @@ The pages are minimal bilingual (English + 中文) static HTML with no scripts o
 and should be kept aligned with the app's in-app Privacy Policy / Terms / Disclaimer pages.
 Also supports `/privacy.html` and `/terms.html` aliases.
 
-## Production deployment (Cloudflare R2 — active)
+## Production deployment (Cloudflare R2 — private via authenticated API)
 
-The production feed is served from **`https://feed.pathos.page`**. The versioned API gateway
-is **`https://api.synoptic.pathos.page/v1`** (legacy combined feed including the RainViewer
-`radar` layer) and **`https://api.synoptic.pathos.page/v2`** (same feed with RainViewer stripped
-from manifests and its radar assets blocked). Worker `synoptic-api`; stage 1 is unauthenticated
-and proxies to the existing public feed; R2 binding is reserved for the private authenticated stage.
-The Android app tries the versioned API first and temporarily falls back to the public feed.
+The public app feed endpoint is the versioned API gateway **`https://api.synoptic.pathos.page/v1`**
+(legacy combined feed including the RainViewer `radar` layer) and **`https://api.synoptic.pathos.page/v2`**
+(same feed with RainViewer stripped from manifests and its radar assets blocked). Worker
+`synoptic-api` reads the private R2 bucket `synopticwallaper-feed` through its `FEED_BUCKET`
+binding; **`feed.pathos.page` is no longer a public bucket domain** and the Android app has no
+public-feed fallback.
 
-The production feed is served from **`https://feed.pathos.page`**. The Android app's built-in
-default feed URL is this address. The legacy `https://pathsis.github.io/SynopticWallaper-feed`
-and jsDelivr `@feed-data` URLs are only kept as migration fallbacks.
+The gateway requires `Authorization: Bearer <FEED_API_TOKEN>` (or `X-API-Key`) on every feed route;
+only `/v1|v2/health` and `/v1|v2/app/config` are public. Stage 2a uses one shared testing token
+stored as the Cloudflare Worker secret `FEED_API_TOKEN` and the Android build-time
+`local.properties` `feed.apiToken` (`BuildConfig.DEFAULT_FEED_API_TOKEN`); replace it with Play
+entitlement device tokens when billing ships. Rotate the token by updating both sides and
+redeploying the Worker.
+
+The Android app's legacy `https://pathsis.github.io/SynopticWallaper-feed` and jsDelivr `@feed-data`
+URLs are only retained as migration strings for already-installed prototypes.
 
 | Item | Value |
 | :--- | :--- |
 | Cloudflare account ID | `<CLOUDFLARE_ACCOUNT_ID>` |
-| R2 bucket | `synopticwallaper-feed` (WNAM) |
-| Public custom domain | `https://feed.pathos.page` (CNAME `feed` → bucket in zone `pathos.page`) |
+| R2 bucket | `synopticwallaper-feed` (WNAM), private (custom domain removed) |
+| API gateway | `https://api.synoptic.pathos.page` (Worker `synoptic-api`, binding `FEED_BUCKET`) |
+| Worker config/source | `feed-pipeline/wrangler.toml`, `feed-pipeline/api-worker.js` |
+| Worker secrets | `FEED_API_TOKEN` (feed auth), see cron Worker docs below |
 | S3 API endpoint | `https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com` |
 | S3 bucket path | `s3://synopticwallaper-feed/` |
 | R2 API token | Account API token `synopticwallaper-feed-upload`, Object Read & Write, scoped to `synopticwallaper-feed` only |
-| Public cache policy | versioned assets `public, max-age=604800, immutable`; manifests `public, max-age=60` |
+| Cache policy | versioned assets `public, max-age=604800, immutable`; manifests `public, max-age=60` |
 
 R2 credentials are stored **only** as GitHub Actions repository secrets in
 `Pathsis/SynopticWallpaper-feed` — never commit secret keys to this repo:
 
-- `FEED_PUBLIC_BASE_URL` = `https://feed.pathos.page`
+- `FEED_PUBLIC_BASE_URL` = `https://feed.pathos.page` (historical state URL; R2 mode reads
+  manifests directly from the bucket through the S3 API and does not need public access)
 - `R2_ENDPOINT` = `https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com`
 - `R2_BUCKET` = `synopticwallaper-feed`
 - `R2_ACCESS_KEY_ID`
@@ -51,8 +60,21 @@ R2 credentials are stored **only** as GitHub Actions repository secrets in
 
 When `R2_BUCKET` is present, both workflows skip loading/publishing the `feed-data` branch and
 upload changed files to R2 with the right `Content-Type` and `Cache-Control`. Existing manifests
-are read back from `FEED_PUBLIC_BASE_URL` (`--state-url`), so unchanged layers are not repacked.
-Manifests use relative asset paths, which clients resolve against the feed root.
+are read back directly from R2 (`get_object`), so unchanged layers are not repacked. Manifests use
+relative asset paths, which the app resolves against the API base URL.
+
+Deploy the API Worker and token from `feed-pipeline/`:
+
+```sh
+wrangler secret put FEED_API_TOKEN -c wrangler.toml   # paste the shared testing token
+wrangler deploy -c wrangler.toml
+```
+
+Close the public bucket domain (must only be done after clients have the authenticated build):
+
+```sh
+wrangler r2 bucket domain remove synopticwallaper-feed --domain feed.pathos.page --force
+```
 
 ### Publishing / refreshing manually
 
@@ -76,7 +98,12 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.githu
 Each workflow uses its own GitHub concurrency group (`synoptic-feed-${{ github.workflow }}`,
 `cancel-in-progress: false`), so runs of the same workflow serialize while radar and model runs may
 overlap; R2 manifest writes merge concurrent layer updates with conditional `If-Match` retries.
-After a run, verify live output on `https://feed.pathos.page/manifest.json` and the region shards.
+After a run, verify live output through the authenticated API (token from `local.properties` `feed.apiToken`):
+
+```sh
+curl -sS -H "Authorization: Bearer $FEED_API_TOKEN" https://api.synoptic.pathos.page/v1/manifest.json
+curl -sS -H "Authorization: Bearer $FEED_API_TOKEN" https://api.synoptic.pathos.page/v1/regions/north-america/manifest.json
+```
 
 ## What is published
 
@@ -92,7 +119,7 @@ After a run, verify live output on `https://feed.pathos.page/manifest.json` and 
 | `typhoons` | CMA typhoon service (`typhoon.nmc.cn`) | 30 min when active, 3 h otherwise | `typhoons/<YYYYMMDD>/<hash>.json` (republished once per UTC day even when unchanged so the 3-day R2 lifecycle rule never expires the active manifest target) |
 
 Nothing is re-uploaded when the upstream cycle has not changed: each run compares with the
-existing manifest loaded from `FEED_PUBLIC_BASE_URL` and skips layers whose version is unchanged.
+existing manifest loaded from R2 and skips layers whose version is unchanged.
 The typhoon layer also includes the UTC date in its asset path, so an unchanged payload is
 re-uploaded once per day at a fresh immutable URL instead of aging out of R2.
 
@@ -133,7 +160,7 @@ subregions: South Asia reuses the East Asia shard, while Southeast Asia has its 
 ## Android client consumption notes
 
 - Versioned API roots: `https://api.synoptic.pathos.page/v1/` (legacy feed with RainViewer radar layer; app default when enhancement ON) and `/v2/` (same feed without RainViewer radar layer/assets; app uses it when enhancement OFF).
-- Root manifest URL: `https://feed.pathos.page/manifest.json` (or `https://feed.pathos.page` as base).
+- Root manifest URL: `https://api.synoptic.pathos.page/v1/manifest.json` (or `/v2/...`; requires `Authorization: Bearer <FEED_API_TOKEN>`).
 - Client sends `If-None-Match`; 304 means no layer work. Only changed versions/frames download.
 - `nextExpectedAt` hints drive cadence; stale radar (>45 min) falls back to direct RainViewer.
 - Any missing layer or manifest 404 falls back to the app's direct source path.
