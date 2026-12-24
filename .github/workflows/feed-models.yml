@@ -70,6 +70,7 @@ jobs:
       - name: Probe and pack updated model layers
         timeout-minutes: 6
         env:
+          PYTHONUNBUFFERED: "1"
           FEED_ASSET_BASE_URL: ${{ steps.asset_base.outputs.base }}
           FEED_PUBLIC_BASE_URL: ${{ secrets.FEED_PUBLIC_BASE_URL }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}

@@ -214,6 +214,20 @@ class TyphoonLayerRetentionTest(unittest.TestCase):
         self.assertEqual(existing, layer)
 
 
+class RadarStitchBudgetTest(unittest.TestCase):
+    def test_exhausted_stitch_budget_returns_none_without_network(self):
+        slot = {"zoom": 4, "xMin": 0, "xMax": 0, "yMin": 0, "yMax": 0}
+        previous = pf._RADAR_STITCH_DEADLINE
+        pf._RADAR_STITCH_DEADLINE = pf.time.monotonic() - 1
+        try:
+            with mock.patch.object(pf.SESSION, "get", side_effect=AssertionError("network call")):
+                with mock.patch("requests.Session.get", side_effect=AssertionError("network call")):
+                    out = pf.stitch_rainviewer_frame("https://example.test", "/v2/radar/0", slot)
+            self.assertIsNone(out)
+        finally:
+            pf._RADAR_STITCH_DEADLINE = previous
+
+
 class MrmsMidnightTest(unittest.TestCase):
     def test_early_utc_uses_previous_day_frames(self):
         now = datetime(2026, 12, 20, 0, 5, tzinfo=timezone.utc)

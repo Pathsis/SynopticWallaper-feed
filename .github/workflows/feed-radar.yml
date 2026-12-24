@@ -30,7 +30,7 @@ jobs:
     env:
       # Referenced through env in step conditions: the secrets context is not available in `if`
       R2_BUCKET: ${{ secrets.R2_BUCKET }}
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -65,8 +65,9 @@ jobs:
           fi
 
       - name: Probe and stitch new radar frame
-        timeout-minutes: 4
+        timeout-minutes: 7
         env:
+          PYTHONUNBUFFERED: "1"
           FEED_ASSET_BASE_URL: ${{ steps.asset_base.outputs.base }}
           FEED_PUBLIC_BASE_URL: ${{ secrets.FEED_PUBLIC_BASE_URL }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}

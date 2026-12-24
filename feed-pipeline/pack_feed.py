@@ -239,6 +239,11 @@ NOAA_GEFS_S3 = "https://noaa-gefs-pds.s3.amazonaws.com"
 ECMWF_CLOUDFRONT = "https://d2zvc0wgha4k2l.cloudfront.net"
 ECMWF_S3 = "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"
 RAINVIEWER_META = "https://api.rainviewer.com/public/weather-maps.json"
+# Full multi-region RainViewer tile restitch is bounded so a slow/rate-limited public tile
+# CDN cannot hold the workflow step past its timeout. When exhausted, incomplete slots keep
+# their previously published frames and the next scheduled run retries the new timestamp.
+RADAR_STITCH_BUDGET_SECONDS = 240
+_RADAR_STITCH_DEADLINE: float | None = None
 NMC_TYPHOON_LIST = "https://typhoon.nmc.cn/weatherservice/typhoon/jsons/list_default"
 NMC_TYPHOON_VIEW = "https://typhoon.nmc.cn/weatherservice/typhoon/jsons/view_"
 
@@ -1803,6 +1808,10 @@ def pack_radar_dwd_layer(
 
 # ---------------------------------------------------------------------------
 
+def radar_stitch_remaining() -> float | None:
+    return None if _RADAR_STITCH_DEADLINE is None else _RADAR_STITCH_DEADLINE - time.monotonic()
+
+
 def stitch_rainviewer_frame(host: str, frame_path: str, cfg: dict[str, Any]) -> bytes | None:
     xs = range(cfg["xMin"], cfg["xMax"] + 1)
     ys = range(cfg["yMin"], cfg["yMax"] + 1)
@@ -1823,8 +1832,13 @@ def stitch_rainviewer_frame(host: str, frame_path: str, cfg: dict[str, Any]) -> 
         url = f"{host}{frame_path}/512/{zoom}/{tx}/{ty}/2/0_0.png"
         last_error = "unknown"
         for attempt in range(4):
+            remaining = radar_stitch_remaining()
+            if remaining is not None and remaining <= 0:
+                last_error = "stitch_budget_exhausted"
+                break
+            timeout = 15.0 if remaining is None else max(1.0, min(15.0, remaining))
             try:
-                response = tile_session().get(url, timeout=20)
+                response = tile_session().get(url, timeout=timeout)
                 if response.status_code == 200 and response.content:
                     return col, row, "ok", response.content
                 last_error = f"HTTP {response.status_code}"
@@ -1834,7 +1848,13 @@ def stitch_rainviewer_frame(host: str, frame_path: str, cfg: dict[str, Any]) -> 
             except requests.RequestException as exc:
                 last_error = type(exc).__name__
             if attempt < 3:
-                time.sleep(0.8 * (2 ** attempt) + 0.15 * (col + row + tx + ty) % 0.7)
+                delay = 0.8 * (2 ** attempt) + 0.15 * (col + row + tx + ty) % 0.7
+                remaining = radar_stitch_remaining()
+                if remaining is not None:
+                    if remaining <= 0:
+                        break
+                    delay = min(delay, remaining)
+                time.sleep(delay)
         return col, row, last_error, None
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
@@ -1891,10 +1911,13 @@ def pack_radar_layer(
     force: bool,
     region: str = DEFAULT_REGION,
 ) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    global _RADAR_STITCH_DEADLINE
     slots = RADAR_REGIONS.get(region)
     if not slots:
         print(f"[radar:{region}] No radar packer configured for this region; skipping")
         return existing_layer, [], False
+    if _RADAR_STITCH_DEADLINE is None:
+        _RADAR_STITCH_DEADLINE = time.monotonic() + RADAR_STITCH_BUDGET_SECONDS
     meta = json.loads(http_get_bytes(RAINVIEWER_META, timeout=12).decode("utf-8"))
     host = meta["host"]
     past = meta.get("radar", {}).get("past", [])
@@ -1958,6 +1981,10 @@ def pack_radar_layer(
                         "bytes": existing_bytes,
                     })
                     continue
+            remaining = radar_stitch_remaining()
+            if remaining is not None and remaining <= 0:
+                print(f"[radar:{slot_id}] Stitch budget exhausted for {ts}; keeping existing frames")
+                continue
             png_bytes = stitch_rainviewer_frame(host, item["path"], slot)
             if png_bytes is None:
                 print(f"[radar:{slot_id}] Incomplete tile batch for {ts}; skipping frame")
@@ -2390,6 +2417,8 @@ def main() -> int:
     parser.add_argument("--prune", action="store_true", help="Remove stale files from out-dir not in manifest")
     args = parser.parse_args()
 
+    global _RADAR_STITCH_DEADLINE
+    _RADAR_STITCH_DEADLINE = None
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     requested_layers = {x.strip().lower() for x in args.layers.split(",") if x.strip()}

@@ -70,8 +70,10 @@
   Native GitHub `schedule` triggers were removed from both workflows to avoid duplicate dispatches.
   Each workflow uses its own concurrency group (`synoptic-feed-${{ github.workflow }}`); radar and
   model runs can overlap and merge layer updates via R2 conditional `If-Match`, while repeat runs
-  of the same workflow serialize. The models pack step has a 6-minute
-  hard timeout; ECMWF probes are cached per process and retries bounded (max 2 attempts, 20 s
+  of the same workflow serialize. The radar pack step has a 7-minute hard timeout (job 10 min) and
+  `pack_feed.py` stops RainViewer tile stitching after a 240 s budget, keeping existing frames so
+  a slow/rate-limited tile CDN cannot turn the run red; logs run unbuffered. The models pack step
+  has a 6-minute hard timeout; ECMWF probes are cached per process and retries bounded (max 2 attempts, 20 s
   timeout) so an upstream 503 storm cannot block radar for many minutes. The Worker secret binding
   `GITHUB_TOKEN` should be a fine-grained token limited to `Pathsis/SynopticWallpaper-feed` with
   Actions read/write (never commit the value).
