@@ -203,7 +203,8 @@ The packer code lives in [`feed-pipeline/`](feed-pipeline/README.md).
   `Promise.allSettled`; workflow dispatch inputs pass through env vars and character validation;
   root manifest merges only explicitly changed layers; partial HRRR frame sets are rejected;
   radar skip requires every slot to have the latest frame; missing NMC `typhoonList` keeps the
-  existing layer; feed tests install `libeccodes0` and Node 22.
+  existing layer; all feed HTTP downloads enforce a total wall-clock deadline (slow trickle
+  bodies cannot hold a step until its hard timeout); feed tests install `libeccodes0` and Node 22.
 
 ### MRMS frame window
 

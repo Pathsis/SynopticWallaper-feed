@@ -284,12 +284,28 @@ def http_get_bytes(url: str, byte_range: tuple[int, int | None] | None = None, t
     if byte_range is not None:
         start, end = byte_range
         headers["Range"] = f"bytes={start}-{'' if end is None else end}"
-    r = SESSION.get(url, headers=headers, timeout=timeout)
-    if byte_range is not None and r.status_code != 206:
-        raise RuntimeError(f"Expected HTTP 206 for ranged GET {url}, got {r.status_code}")
-    if byte_range is None and r.status_code != 200:
-        raise RuntimeError(f"Expected HTTP 200 for {url}, got {r.status_code}")
-    return r.content
+    deadline = time.monotonic() + max(1, timeout)
+    # Stream with a total wall-clock deadline: requests' read timeout only bounds the gap between
+    # bytes, so a server trickling a response (or a stalled proxy) could otherwise hold the
+    # workflow step until its hard timeout. Raise the connection timeout slightly so a stalled
+    # connect fails before the total budget is gone.
+    with SESSION.get(
+        url, headers=headers, timeout=(min(8, max(1, timeout)), max(1, timeout)), stream=True
+    ) as r:
+        if byte_range is not None and r.status_code != 206:
+            raise RuntimeError(f"Expected HTTP 206 for ranged GET {url}, got {r.status_code}")
+        if byte_range is None and r.status_code != 200:
+            raise RuntimeError(f"Expected HTTP 200 for {url}, got {r.status_code}")
+        buf = bytearray()
+        for chunk in r.iter_content(chunk_size=64 * 1024):
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if time.monotonic() > deadline:
+                raise requests.Timeout(f"Timed out reading {url} after {timeout}s")
+            if len(buf) > 128 * 1024 * 1024:
+                raise RuntimeError(f"Download too large for {url}")
+        return bytes(buf)
 
 
 def r2_configured() -> bool:

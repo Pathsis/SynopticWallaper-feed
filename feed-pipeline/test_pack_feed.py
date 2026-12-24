@@ -239,6 +239,21 @@ class TyphoonLayerRetentionTest(unittest.TestCase):
         self.assertEqual(existing, layer)
 
 
+class HttpDownloadDeadlineTest(unittest.TestCase):
+    def test_slow_trickle_download_hits_total_deadline(self):
+        class SlowResponse:
+            status_code = 200
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def iter_content(self, chunk_size=1):
+                yield b"a" * 16
+                yield b"b" * 16
+        with mock.patch.object(pf.SESSION, "get", return_value=SlowResponse()), \
+             mock.patch.object(pf.time, "monotonic", side_effect=[0.0, 0.2, 2.0]):
+            with self.assertRaises(Exception):
+                pf.http_get_bytes("https://example.test/slow", timeout=1)
+
+
 class RadarStitchBudgetTest(unittest.TestCase):
     def test_exhausted_stitch_budget_returns_none_without_network(self):
         slot = {"zoom": 4, "xMin": 0, "xMax": 0, "yMin": 0, "yMax": 0}
