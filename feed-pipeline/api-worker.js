@@ -105,9 +105,10 @@ function contentTypeForKey(key, metadata) {
   return "application/octet-stream";
 }
 
-function cacheControlForKey(key, metadata) {
-  if (metadata && metadata.cacheControl) return metadata.cacheControl;
-  return key.endsWith(".json") ? "public, max-age=60" : "public, max-age=604800, immutable";
+function cacheControlForKey(key, _metadata) {
+  // Responses past the auth gate are only for the authenticated client; shared caches must not
+  // store and replay them to requests without a token.
+  return key.endsWith(".json") ? "private, max-age=60" : "private, max-age=604800, immutable";
 }
 
 function baseObjectHeaders(obj, key, request, version) {
@@ -116,6 +117,7 @@ function baseObjectHeaders(obj, key, request, version) {
   headers.set("Content-Type", contentTypeForKey(key, metadata));
   headers.set("Cache-Control", cacheControlForKey(key, metadata));
   headers.set("X-API-Version", version);
+  headers.set("Vary", "Authorization, X-API-Key");
   if (obj.httpEtag) headers.set("ETag", obj.httpEtag);
   if (metadata.contentDisposition) headers.set("Content-Disposition", metadata.contentDisposition);
   if (metadata.contentLanguage) headers.set("Content-Language", metadata.contentLanguage);
@@ -217,7 +219,8 @@ export default {
       const etag = `"${await sha1Hex(bodyText)}"`;
       const headers = baseObjectHeaders(obj, key, request, version);
       headers.set("Content-Type", "application/json; charset=utf-8");
-      headers.set("Cache-Control", "public, max-age=60");
+      headers.set("Cache-Control", "private, max-age=60");
+      headers.set("Vary", "Authorization, X-API-Key");
       headers.set("ETag", etag);
       headers.delete("Content-Length");
       if (etagMatches(request.headers.get("If-None-Match"), etag)) {

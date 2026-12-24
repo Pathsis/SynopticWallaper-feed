@@ -386,8 +386,9 @@ def merge_manifest_for_upload(
             merged_regions[rid] = copy.deepcopy(entry)
         merged_layers = copy.deepcopy(remote_manifest.get("layers") or {})
         local_layers = local_manifest.get("layers") or {}
-        keys = layer_keys if layer_keys else set(local_layers.keys())
-        for key in keys:
+        # An empty root layer_keys means this run changed only the region index; never let
+        # stale local East Asia layers overwrite a concurrent model/radar update on the remote.
+        for key in layer_keys:
             if key in local_layers:
                 merged_layers[key] = copy.deepcopy(local_layers[key])
             else:
@@ -1623,8 +1624,13 @@ def pack_hrrr_layer(
         except Exception as exc:
             print(f"[hrrr] Failed fhr {fhr}: {exc}")
             continue
-    if not frames_meta:
-        return existing_layer, [], False
+    have_fhrs = {int(fr["stepHours"]) for fr in frames_meta}
+    if not frames_meta or any(f not in have_fhrs for f in HRRR_FHRS):
+        present = sorted(have_fhrs)
+        if existing_layer:
+            print(f"[hrrr] Incomplete frame set {present} (need {HRRR_FHRS}); keeping existing layer")
+            return existing_layer, [], False
+        raise RuntimeError(f"[hrrr] Incomplete first frame set {present} (need {HRRR_FHRS})")
     next_expected = run_dt + timedelta(hours=1, minutes=35)
     layer_obj = {
         "schemaVersion": 3,
@@ -1936,11 +1942,15 @@ def pack_radar_layer(
         r.get("id"): r for r in (existing_layer or {}).get("regions", []) if isinstance(r, dict) and r.get("id")
     }
 
+    def slot_has_latest(sid: str) -> bool:
+        frames = (existing_regions.get(sid) or {}).get("frames") or []
+        return any(isinstance(f, dict) and f.get("time") == latest_time for f in frames)
+
     if (
         not force
         and existing_layer
         and existing_layer.get("version") == version
-        and all(sid in existing_regions for sid in slot_ids)
+        and all(slot_has_latest(sid) for sid in slot_ids)
     ):
         print(f"[radar:{region}] Already up to date at {version}; skipping tile stitching")
         return existing_layer, [], False
@@ -2147,7 +2157,11 @@ def pack_typhoons_layer(
     if region not in (DEFAULT_REGION, "southeast-asia"):
         return existing_layer, [], False
     list_raw = http_get_bytes(NMC_TYPHOON_LIST, timeout=12).decode("utf-8", errors="replace")
-    ty_list = unwrap_jsonp(list_raw).get("typhoonList", [])
+    list_obj = unwrap_jsonp(list_raw)
+    if "typhoonList" not in list_obj or not isinstance(list_obj.get("typhoonList"), list):
+        print("[typhoons] NMC list response has no typhoonList; keeping existing layer")
+        return existing_layer, [], False
+    ty_list = list_obj["typhoonList"]
     active_ids = [
         str(item[0]).strip()
         for item in ty_list

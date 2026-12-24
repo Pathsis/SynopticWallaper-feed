@@ -10,23 +10,28 @@ async function dispatchWorkflow(env, workflow, inputs) {
     return;
   }
   for (let attempt = 0; attempt < 2; attempt++) {
-    const response = await fetch(
-      `https://api.github.com/repos/${FEED_REPO}/actions/workflows/${workflow}/dispatches`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "synoptic-feed-cron-worker",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ ref: "main", inputs }),
-      }
-    );
-    if (response.ok) return;
-    const text = await response.text().catch(() => "");
-    console.error(`${workflow} dispatch failed (${response.status}): ${text.slice(0, 200)}`);
+    try {
+      const response = await fetch(
+        `https://api.github.com/repos/${FEED_REPO}/actions/workflows/${workflow}/dispatches`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+            Accept: "application/vnd.github+json",
+            "User-Agent": "synoptic-feed-cron-worker",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ref: "main", inputs }),
+        }
+      );
+      if (response.ok) return true;
+      const text = await response.text().catch(() => "");
+      console.error(`${workflow} dispatch failed (${response.status}): ${text.slice(0, 200)}`);
+    } catch (error) {
+      console.error(`${workflow} dispatch error: ${error?.message || error}`);
+    }
   }
+  return false;
 }
 
 export default {
@@ -48,7 +53,7 @@ export default {
         })
       );
     }
-    ctx.waitUntil(Promise.all(jobs));
+    ctx.waitUntil(Promise.allSettled(jobs));
   },
 
   async fetch() {

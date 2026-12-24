@@ -35,6 +35,14 @@ class ManifestMergeTest(unittest.TestCase):
         self.assertIn("b", merged["regions"])
 
 
+    def test_root_merge_without_layer_keys_preserves_remote_layers(self):
+        remote = {"schemaVersion": 2, "regions": {"a": {"id": "a"}}, "layers": {"gfs": {"v": "remote"}}}
+        local = {"schemaVersion": 2, "regions": {"a": {"id": "a"}, "b": {"id": "b"}}, "layers": {"gfs": {"v": "stale"}}}
+        merged = pf.merge_manifest_for_upload(local, remote, {"kind": "root", "layer_keys": []})
+        self.assertEqual({"v": "remote"}, merged["layers"]["gfs"])
+        self.assertIn("b", merged["regions"])
+
+
 class RemovalMergeTest(unittest.TestCase):
     def test_region_merge_can_remove_retired_layer(self):
         remote = {"schemaVersion": 2, "layers": {"radar": {"v": 1}, "gfs": {"v": 1}}}
@@ -194,6 +202,23 @@ class TyphoonLayerRetentionTest(unittest.TestCase):
         self.assertTrue(changed)
         self.assertEqual(1, len(files))
         self.assertEqual(f"typhoons/20261222/{digest}.json", layer["file"])
+
+    def test_missing_typhoon_list_key_keeps_existing_layer(self):
+        existing = {
+            "version": "keep-me",
+            "activeCount": 0,
+            "publishedAt": "2026-12-22T00:00:00Z",
+            "nextExpectedAt": "2026-12-22T03:00:00Z",
+            "file": "typhoons/20261222/keep-me.json",
+        }
+        now = datetime(2026, 12, 22, 16, 32, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            pf, "http_get_bytes", return_value=b"{}"
+        ):
+            layer, files, changed = pf.pack_typhoons_layer(now, existing, Path(tmp), False)
+        self.assertFalse(changed)
+        self.assertEqual([], files)
+        self.assertEqual(existing, layer)
 
     def test_prefixed_cdn_url_is_recognized_as_same_day_path(self):
         now = datetime(2026, 12, 22, 16, 32, tzinfo=timezone.utc)

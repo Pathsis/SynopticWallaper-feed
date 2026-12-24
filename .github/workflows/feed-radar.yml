@@ -68,6 +68,9 @@ jobs:
         timeout-minutes: 7
         env:
           PYTHONUNBUFFERED: "1"
+          INPUT_LAYERS: ${{ inputs.layers }}
+          INPUT_REGIONS: ${{ inputs.regions }}
+          INPUT_FORCE: ${{ inputs.force }}
           FEED_ASSET_BASE_URL: ${{ steps.asset_base.outputs.base }}
           FEED_PUBLIC_BASE_URL: ${{ secrets.FEED_PUBLIC_BASE_URL }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
@@ -75,8 +78,10 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
-          LAYERS="${{ inputs.layers || 'radar,radarus,radareu' }}"
-          REGIONS="${{ inputs.regions || 'east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia' }}"
+          LAYERS="${INPUT_LAYERS:-radar,radarus,radareu}"
+          REGIONS="${INPUT_REGIONS:-east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia}"
+          case "$LAYERS" in *[!a-zA-Z0-9,_-]*|'') echo "invalid layers input" >&2; exit 1;; esac
+          case "$REGIONS" in *[!a-zA-Z0-9,_-]*|'') echo "invalid regions input" >&2; exit 1;; esac
           for EXTRA in southeast-asia mediterranean central-asia; do
             case ",$REGIONS," in
               *",$EXTRA,"*) ;;
@@ -84,7 +89,7 @@ jobs:
             esac
           done
           FORCE_FLAG=""
-          if [ "${{ inputs.force }}" = "true" ]; then
+          if [ "${INPUT_FORCE:-false}" = "true" ]; then
             FORCE_FLAG="--force"
           fi
           python3 feed-pipeline/pack_feed.py \

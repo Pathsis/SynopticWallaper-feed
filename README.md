@@ -198,6 +198,12 @@ The packer code lives in [`feed-pipeline/`](feed-pipeline/README.md).
 - **Failure reporting:** `pack_feed.py` records layer exceptions; if all attempted layers fail the
   process exits non-zero and the workflow turns red, while partial failures still upload the
   successful layers, emit a GitHub `::warning` annotation and exit 0.
+- **Audit hardening (2026-12-24):** authenticated Worker responses use `Cache-Control: private`
+  with `Vary: Authorization, X-API-Key`; the cron Worker catches dispatch network errors and uses
+  `Promise.allSettled`; workflow dispatch inputs pass through env vars and character validation;
+  root manifest merges only explicitly changed layers; partial HRRR frame sets are rejected;
+  radar skip requires every slot to have the latest frame; missing NMC `typhoonList` keeps the
+  existing layer; feed tests install `libeccodes0` and Node 22.
 
 ### MRMS frame window
 

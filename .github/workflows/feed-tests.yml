@@ -30,7 +30,15 @@ jobs:
           cache-dependency-path: "feed-pipeline/requirements.txt"
 
       - name: Install dependencies
-        run: pip install -r feed-pipeline/requirements.txt
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libeccodes0
+          pip install -r feed-pipeline/requirements.txt
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Run offline feed unit tests
         run: python -m unittest discover -s feed-pipeline -p "test_*.py" -v

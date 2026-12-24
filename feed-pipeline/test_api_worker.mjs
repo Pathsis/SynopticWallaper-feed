@@ -115,6 +115,8 @@ test("v1 strips retired radarSg, v2 also strips RainViewer radar; ETag/304 works
   const auth = { Authorization: `Bearer ${TOKEN}` };
   const v1 = await worker.fetch(new Request("https://api.example/v1/manifest.json", { headers: auth }), env);
   assert.equal(v1.status, 200);
+  assert.equal(v1.headers.get("Cache-Control"), "private, max-age=60");
+  assert.match(v1.headers.get("Vary") || "", /Authorization/);
   const v1Body = await v1.json();
   assert.ok(v1Body.layers.radar);
   assert.equal(v1Body.layers.radarSg, undefined);
@@ -139,6 +141,8 @@ test("asset access is authenticated and enforces version blocking", async () => 
   const gfs = await worker.fetch(new Request("https://api.example/v1/gfs/east-asia/f000.png", { headers: auth }), env);
   assert.equal(gfs.status, 200);
   assert.equal(gfs.headers.get("Content-Type"), "image/png");
+  assert.equal(gfs.headers.get("Cache-Control"), "private, max-age=604800, immutable");
+  assert.match(gfs.headers.get("Vary") || "", /Authorization/);
 
   assert.equal(
     (await worker.fetch(new Request("https://api.example/v1/radar/east-asia/1.png"), env)).status,
