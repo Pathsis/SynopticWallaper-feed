@@ -11,7 +11,7 @@
 > - R2 API Token 名称：`synopticwallaper-feed-upload`（Account API Token，权限仅 `对象读和写` + 绑定该 bucket）
 > - 密钥只保存在 `Pathsis/SynopticWallpaper-feed` 的 GitHub Actions Secrets：`FEED_PUBLIC_BASE_URL`、`R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`；**不要把密钥写进仓库**
 > - 当前生产模式：`R2_BUCKET` 存在 → 两个 workflow 不上传 `feed-data` 分支，直接上传 R2；manifest/资产用相对路径，客户端以 `https://api.synoptic.pathos.page/v1` 或 `/v2` 为根解析；`FeedConfig` 已去掉公共回退
-> - 区域：`east-asia`、`north-america`、`europe`、`oceania`、`southeast-asia`、`mediterranean`、`central-asia`；图层：`gfs`、`ecmwfTemp`、`ecmwfModel`、`hrrr`、`radar`、`radarUs`、`radarEu`、`typhoons`
+> - 区域：`east-asia`、`north-america`、`europe`、`oceania`、`southeast-asia`、`mediterranean`、`central-asia`；图层：`gfs`、`fronts`、`ecmwfTemp`、`ecmwfModel`、`hrrr`、`radar`、`radarUs`、`radarEu`、`typhoons`
 > - 方向不变量：所有 3-panel 模型 PNG 与雷达 PNG 都是北在上（row 0 = 北）；HRRR/DWD 采样后需 `[::-1, :]` 翻转；大洋洲西槽位南界 `-55.776573`
 > - 2026-12-24 已实测：未带 token 请求 API 返回 401；带 token 的 `/v1`、`/v2` manifest 与资产返回 200（V2 屏蔽 RainViewer 雷达）；App 1.12.109+ 仅走 API 网关
 
@@ -46,6 +46,7 @@
 | `radarEu` | DWD RADOLAN WN 中欧雷达 | 约 5 分钟 | `radar/europe-dwd/<ts>.png`，北在上 RGBA PNG（`pack_dwd_rv_frame_png` 末尾翻转） |
 | `ecmwfModel` | ECMWF Open Data 0.1° 全要素（2t/msl/10u/10v/tprate） | 每日 4 次 | `ecmwf/<region>/<run>/step_XXX.field.png` 3-panel PNG |
 | `hrrr` | NOAA HRRR 3 km CONUS 全要素 | 每小时 | `hrrr/<run>/f{000..002}.png`，采样南→北后翻转输出北在上 |
+| `fronts` | NOAA GFS 0.5°，850 hPa 温湿风 + 6 小时降水 | 随 GFS 周期，仅 `east-asia`、5 月 1 日至 7 月 20 日 | 对比 GFS 周期；静止锋折线直接写在区域清单里，没有单独文件；出季后清空一次。识别方法与验证见 `stationary_fronts.py` |
 | `typhoons` | 中央气象台台风网 | 每 1–3 小时（有台风时 30 分钟） | 对比 JSON 内容哈希；路径为 `typhoons/<YYYYMMDD>/<hash>.json`，同一天内容不变不上传，跨 UTC 日自动重传到新路径，避免被 R2 3 天生命周期删除 |
 
 ## 客户端如何配合（UnifiedFeedClient）

@@ -33,6 +33,8 @@ import numpy as np
 import requests
 from PIL import Image
 
+import stationary_fronts
+
 try:
     import eccodes
 except ImportError:
@@ -862,6 +864,116 @@ def pack_gfs_layer(
         legacy_path.write_text(json.dumps(legacy_meta, ensure_ascii=False, indent=2), encoding="utf-8")
         written_files.append(legacy_path)
     return layer_obj, written_files, True
+
+
+# ---------------------------------------------------------------------------
+# Layer 1b: stationary fronts (Meiyu front), found here so that phones only draw a line
+# ---------------------------------------------------------------------------
+# East Asia, 1 May to 20 July: the rains of South China, the Yangtze valley, Korea and Japan. From late
+# July on the method found next to nothing, see stationary_fronts.py.
+FRONTS_REGION = "east-asia"
+FRONTS_SEASON = ((5, 1), (7, 20))
+FRONTS_FHRS = (0, 6, 12)
+FRONTS_DOMAIN = (90.0, 180.0, 5.0, 65.0)
+FRONTS_FIELDS = {"TMP:850 mb": "T", "RH:850 mb": "RH", "UGRD:850 mb": "U", "VGRD:850 mb": "V"}
+
+
+def fronts_in_season(when: datetime) -> bool:
+    return FRONTS_SEASON[0] <= (when.month, when.day) <= FRONTS_SEASON[1]
+
+
+def gfs_half_degree_url(cycle: datetime, fhr: int) -> str:
+    return f"{NOAA_GFS_S3}/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.pgrb2.0p50.f{fhr:03d}"
+
+
+def fetch_fronts_fields(cycle: datetime, fhr: int, wanted: dict[str, str]) -> dict[str, np.ndarray]:
+    """
+    Half-degree GFS fields over FRONTS_DOMAIN, south row first. `wanted` maps "variable:level", or
+    "variable:level:period" where one variable comes for several periods, to a name.
+    """
+    url = gfs_half_degree_url(cycle, fhr)
+    lines = [ln.split(":") for ln in http_get_bytes(url + ".idx", timeout=15).decode("utf-8", errors="replace").splitlines()]
+    ranges: dict[str, tuple[int, int | None]] = {}
+    for i, parts in enumerate(lines):
+        if len(parts) < 6:
+            continue
+        name = wanted.get(f"{parts[3]}:{parts[4]}") or wanted.get(f"{parts[3]}:{parts[4]}:{parts[5]}")
+        if name and name not in ranges:
+            end = int(lines[i + 1][1]) - 1 if i + 1 < len(lines) and len(lines[i + 1]) > 1 else None
+            ranges[name] = (int(parts[1]), end)
+    missing = set(wanted.values()) - set(ranges)
+    if missing:
+        raise RuntimeError(f"GFS 0.5 deg f{fhr:03d} of {cycle:%Y%m%d_%HZ} lacks {sorted(missing)}")
+
+    def load(item: tuple[str, tuple[int, int | None]]) -> tuple[str, np.ndarray]:
+        name, byte_range = item
+        vals, north_lat, lon1, di, dj, _ni, _nj = decode_grib2_message(http_get_bytes(url, byte_range=byte_range, timeout=30))
+        return name, crop_domain(vals, north_lat, lon1, di, dj, FRONTS_DOMAIN)[::-1].astype(np.float64)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        return dict(pool.map(load, ranges.items()))
+
+
+def fronts_frame(valid: datetime, fronts: list[np.ndarray]) -> dict[str, Any]:
+    """One frame of the layer. A line is "lon,lat lon,lat ...", about a point a degree; nothing where there is no front."""
+    lines = []
+    for front in fronts:
+        east = stationary_fronts.clip_west(front)
+        if east is None:
+            continue
+        points = np.vstack([east[:-1:2], east[-1:]])
+        lines.append({"line": " ".join(f"{lon:.2f},{lat:.2f}" for lon, lat in points)})
+    return {"validUtc": iso_utc(valid), "stationary": lines}
+
+
+def pack_fronts_layer(
+    now: datetime,
+    existing_layer: dict[str, Any] | None,
+    out_dir: Path,
+    force: bool,
+    region: str = DEFAULT_REGION,
+) -> tuple[dict[str, Any] | None, list[Path], bool]:
+    """The layer is small enough to stand in the region manifest itself; it has no files."""
+    if region != FRONTS_REGION:
+        return existing_layer, [], False
+    if not fronts_in_season(now):
+        if existing_layer and existing_layer.get("frames"):
+            print("[fronts] Out of season; emptying the layer")
+            return {**existing_layer, "version": "off-season", "publishedAt": iso_utc(now), "frames": []}, [], True
+        return existing_layer, [], False
+    picked = probe_latest_gfs_cycle(now)
+    if picked is None:
+        print("[fronts] No published NOAA GFS cycle found; keeping existing")
+        return existing_layer, [], False
+    cycle = picked[0]
+    version = f"{cycle:%Y%m%d_%HZ}"
+    if not force and existing_layer and existing_layer.get("version") == version:
+        print(f"[fronts] Already up to date at {version}; skipping download")
+        return existing_layer, [], False
+    if not http_head_ok(gfs_half_degree_url(cycle, FRONTS_FHRS[-1] + 6) + ".idx"):
+        print(f"[fronts] {version} is not complete yet; keeping existing")
+        return existing_layer, [], False
+
+    frames = []
+    for fhr in FRONTS_FHRS:
+        valid = cycle + timedelta(hours=fhr)
+        here = fetch_fronts_fields(cycle, fhr, FRONTS_FIELDS)
+        # Twelve hours earlier there is always an analysis: every cycle up to this one has been run
+        before = fetch_fronts_fields(valid - timedelta(hours=12), 0, FRONTS_FIELDS)
+        rain = fetch_fronts_fields(cycle, fhr + 6, {f"APCP:surface:{fhr}-{fhr + 6} hour acc fcst": "rain"})["rain"]
+        fronts = stationary_fronts.find(FRONTS_DOMAIN[0], FRONTS_DOMAIN[2], here, before, rain)
+        frames.append(fronts_frame(valid, fronts))
+    print(f"[fronts] {version}: " + ", ".join(f"{f['validUtc']} {len(f['stationary'])}" for f in frames))
+    return {
+        "schemaVersion": 1,
+        "source": "NOAA GFS 0.5deg, 850 hPa",
+        "version": version,
+        "cycleUtc": iso_utc(cycle),
+        "publishedAt": iso_utc(now),
+        "nextExpectedAt": iso_utc(cycle + timedelta(hours=10, minutes=15)),
+        "region": region,
+        "frames": frames,
+    }, [], True
 
 
 # ---------------------------------------------------------------------------
@@ -2428,8 +2540,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="SynopticWallpaper unified feed packager")
     parser.add_argument(
         "--layers",
-        default="gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,typhoons",
-        help="Comma-separated layers to check/pack: gfs,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,typhoons",
+        default="gfs,fronts,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,typhoons",
+        help="Comma-separated layers to check/pack: gfs,fronts,ecmwf,ecmwfmodel,hrrr,radar,radarus,radareu,typhoons",
     )
     parser.add_argument(
         "--regions",
@@ -2473,6 +2585,7 @@ def main() -> int:
 
     runners = [
         ("gfs", "gfs", pack_gfs_layer),
+        ("fronts", "fronts", pack_fronts_layer),
         ("ecmwf", "ecmwfTemp", pack_ecmwf_layer),
         ("ecmwfmodel", "ecmwfModel", pack_ecmwf_model_layer),
         ("hrrr", "hrrr", pack_hrrr_layer),

@@ -116,6 +116,7 @@ curl -sS -H "Authorization: Bearer $FEED_API_TOKEN" https://api.synoptic.pathos.
 | `radar` (V1 only; stripped from V2) | RainViewer Doppler radar, regional slots (East Asia z4 4×3 = 2048×1536; Southeast Asia z5 4×4 (2048×2048) + z5 1×4 (512×2048) high-res slots; NA/Europe/Oceania z5) | ~10 min | `radar/<slot>/<unix-time>.png`; regional slots in `layers.radar.regions[]` |
 | `radarUs` | NOAA MRMS CONUS composite reflectivity | ~4–6 min | `radar/north-america-us/<unix-time>.png` (RGBA PNG, north-first) |
 | `radarEu` | DWD RADOLAN WN central-Europe composite | ~5 min | `radar/europe-dwd/<unix-time>.png` (RGBA PNG, north-first) |
+| `fronts` | NOAA GFS 0.5°, 850 hPa heat, moisture and wind, 6 h rain | with each GFS cycle, `east-asia` only, 1 May to 20 July | stationary fronts as lines inside the region manifest itself, no files; found by `feed-pipeline/stationary_fronts.py`, the workflow adds the layer whenever `gfs` is asked for |
 | `typhoons` | CMA typhoon service (`typhoon.nmc.cn`) | 30 min when active, 3 h otherwise | `typhoons/<YYYYMMDD>/<hash>.json` (republished once per UTC day even when unchanged so the 3-day R2 lifecycle rule never expires the active manifest target) |
 
 Nothing is re-uploaded when the upstream cycle has not changed: each run compares with the

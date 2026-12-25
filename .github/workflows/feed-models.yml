@@ -7,7 +7,7 @@ on:
     inputs:
       layers:
         description: "Layers to check/pack (comma-separated)"
-        default: "gfs,ecmwf,ecmwfmodel,hrrr,typhoons"
+        default: "gfs,fronts,ecmwf,ecmwfmodel,hrrr,typhoons"
         required: true
       regions:
         description: "Region shards to check/pack (comma-separated)"
@@ -81,10 +81,15 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
-          LAYERS="${INPUT_LAYERS:-gfs,ecmwf,ecmwfmodel,hrrr,typhoons}"
+          LAYERS="${INPUT_LAYERS:-gfs,fronts,ecmwf,ecmwfmodel,hrrr,typhoons}"
           REGIONS="${INPUT_REGIONS:-east-asia,north-america,europe,oceania,southeast-asia,mediterranean,central-asia}"
           case "$LAYERS" in *[!a-zA-Z0-9,_-]*|'') echo "invalid layers input" >&2; exit 1;; esac
           case "$REGIONS" in *[!a-zA-Z0-9,_-]*|'') echo "invalid regions input" >&2; exit 1;; esac
+          # Stationary fronts are found in the same GFS cycle; the cron worker's list does not name them.
+          case ",$LAYERS," in
+            *,fronts,*) ;;
+            *,gfs,*) LAYERS="$LAYERS,fronts" ;;
+          esac
           for EXTRA in southeast-asia mediterranean central-asia; do
             case ",$REGIONS," in
               *",$EXTRA,"*) ;;
